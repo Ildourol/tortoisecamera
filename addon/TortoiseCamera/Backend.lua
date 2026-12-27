@@ -1,7 +1,6 @@
--- TortoiseCamera Backend.lua (R1, Lua 5.0 compatible)
--- Capability discovery (stock always; UnitXP/SuperWoW presence reported, NOT used for camera writes in R1),
--- stock backend zoom/yaw via verified vanilla Lua APIs only, ownership tokens, restore-only-owned semantics.
--- pcall(GetCVar, ...) everywhere because 1.18.1 GetCVar raises on unknown CVars.
+-- TortoiseCamera Backend.lua (v0.2.0-r2, Lua 5.0 compatible)
+-- Capability discovery for stock Lua, TortoiseCamera.dll ("tc:*" chained bridge), and peer DLLs.
+-- All calls are pcall-guarded so missing DLLs never cause Lua errors.
 
 if type(TortoiseCamera) ~= "table" then TortoiseCamera = {} end
 local TC = TortoiseCamera
@@ -11,6 +10,12 @@ local B = TC.Backend
 B.caps = {
   stockZoom = false,
   stockYaw = false,
+  nativeDll = false,
+  nativeVersion = nil,
+  nativeFov = false,
+  nativeZoom = false,
+  nativeActionCam = false,
+  nativeBob = false,
   unitxp = false,
   unitxpVersion = nil,
   superwow = false,
@@ -20,9 +25,8 @@ B.caps = {
   backendSelected = "stock",
 }
 
--- Owned state for restore-only-owned semantics
 B.owned = {
-  zoomDelta = 0,     -- cumulative steps we applied via CameraZoomIn/Out (positive = zoomed in)
+  zoomDelta = 0,
   yawActive = false,
 }
 
@@ -33,22 +37,50 @@ function B:ProbeCVar(name)
   return nil
 end
 
+function B:NativeCall(cmd, a1, a2)
+  if type(UnitXP) ~= "function" then return false, nil end
+  local ok, res = pcall(UnitXP, cmd, a1, a2)
+  if ok then return true, res end
+  return false, nil
+end
+
 function B:Discover()
-  -- Stock camera Lua evidence (see docs/audits/lua-api.md):
-  -- CameraZoomIn/Out and MoveViewLeft/RightStart/Stop verified in Interface-11200 addons.
   B.caps.stockZoom = (type(CameraZoomIn) == "function" and type(CameraZoomOut) == "function")
   B.caps.stockYaw = (type(MoveViewLeftStart) == "function" and type(MoveViewLeftStop) == "function"
                      and type(MoveViewRightStart) == "function" and type(MoveViewRightStop) == "function")
-  -- Read-only probes for other client mods (never used for camera writes in R1)
+
+  -- Detect TortoiseCamera.dll via chained "tc:*" dispatcher
+  B.caps.nativeDll = false
+  B.caps.nativeVersion = nil
+  B.caps.nativeFov = false
+  B.caps.nativeZoom = false
+  B.caps.nativeActionCam = false
+  B.caps.nativeBob = false
+  if type(UnitXP) == "function" then
+    local ok, ver = B:NativeCall("tc:version")
+    if ok and type(ver) == "string" and ver ~= "" then
+      B.caps.nativeDll = true
+      B.caps.nativeVersion = ver
+      local okc, caps = B:NativeCall("tc:caps")
+      if okc and type(caps) == "string" then
+        B.caps.nativeFov = (string.find(caps, "fov=1", 1, true) ~= nil)
+        B.caps.nativeZoom = (string.find(caps, "zoom=1", 1, true) ~= nil)
+        B.caps.nativeActionCam = (string.find(caps, "actioncam=1", 1, true) ~= nil)
+        B.caps.nativeBob = (string.find(caps, "bob=1", 1, true) ~= nil)
+      end
+    end
+  end
+
+  -- Peer detection (read-only)
   B.caps.unitxp = false
   B.caps.unitxpVersion = nil
   if type(UnitXP) == "function" then
     local ok, res = pcall(UnitXP, "version", "version")
-    if ok then
+    if ok and type(res) ~= "nil" then
       B.caps.unitxp = true
       if type(res) == "string" or type(res) == "number" then B.caps.unitxpVersion = tostring(res) end
     else
-      local ok2, res2 = pcall(UnitXP, "nop", "nop")
+      local ok2 = pcall(UnitXP, "nop", "nop")
       if ok2 then B.caps.unitxp = true end
     end
   end
@@ -56,46 +88,98 @@ function B:Discover()
   B.caps.comfyatmosphere = (B:ProbeCVar("comfyAtmosphere") ~= nil)
   B.caps.nampower = (type(GetNampowerVersion) == "function")
   B.caps.vanillahelpers = (type(VANILLAHELPERS_VERSION) ~= "nil" or type(VANILLA_HELPERS_VERSION) ~= "nil")
-  B.caps.backendSelected = "stock"
-  TC:Trace("backend discover: stockZoom=" .. tostring(B.caps.stockZoom) .. " unitxp=" .. tostring(B.caps.unitxp))
+  B.caps.backendSelected = B.caps.nativeDll and "native" or "stock"
+  TC:Trace("backend discover: nativeDll=" .. tostring(B.caps.nativeDll) .. " unitxp=" .. tostring(B.caps.unitxp))
+end
+
+function B:SetNative(key, value)
+  if not B.caps.nativeDll then return false, "E_NO_DLL" end
+  local ok, res = B:NativeCall("tc:set", key, value)
+  return ok and res and true or false, res
+end
+
+function B:GetNative(key)
+  if not B.caps.nativeDll then return nil end
+  local ok, res = B:NativeCall("tc:get", key)
+  if ok then return res end
+  return nil
+end
+
+function B:SwapShoulder()
+  if not B.caps.nativeDll then return nil end
+  local ok, res = B:NativeCall("tc:swap_shoulder")
+  if ok and type(res) == "number" then
+    if TC.Settings then TC.Settings:Set("native.shoulderX", res, true) end
+    return res
+  end
+  return nil
+end
+
+function B:ResetNative()
+  if not B.caps.nativeDll then return false end
+  local ok = B:NativeCall("tc:reset")
+  return ok
+end
+
+function B:SaveIni()
+  if not B.caps.nativeDll then return false end
+  local ok, res = B:NativeCall("tc:save_ini")
+  return ok and res and true or false
+end
+
+function B:SyncAllFromSettings()
+  if not B.caps.nativeDll or not TC.Settings then return end
+  local S = TC.Settings
+  B:SetNative("enabled", TC.state.enabled and not TC.state.emergencyDisabled)
+  B:SetNative("reduced_motion", S:Get("motion.reducedMotion"))
+  B:SetNative("respect_unitxp_offsets", S:Get("native.respectUnitXP"))
+  B:SetNative("fov_override", S:Get("native.fovOverride"))
+  B:SetNative("base_fov_deg", S:Get("native.baseFovDeg"))
+  B:SetNative("move_fov_deg", S:Get("native.moveFovDeg"))
+  B:SetNative("shoulder_x", S:Get("native.shoulderX"))
+  B:SetNative("vertical_z", S:Get("native.verticalZ"))
+  B:SetNative("pitch_bias_rad", S:Get("native.pitchBiasRad"))
+  B:SetNative("bob_enabled", S:Get("native.bobEnabled"))
+  B:SetNative("bob_amplitude", S:Get("native.bobAmplitude"))
 end
 
 function B:Capability(prop)
-  if prop == "zoom" then
-    return B.caps.stockZoom, (B.caps.stockZoom and "" or "CameraZoomIn/Out not available on this client")
-  end
-  if prop == "yaw" then
-    return B.caps.stockYaw, (B.caps.stockYaw and "" or "MoveViewStart functions not available on this client")
-  end
-  return false, "not supported by the stock backend in R1"
+  if prop == "fov" then return B.caps.nativeFov, B.caps.nativeFov and "" or "requires TortoiseCamera.dll" end
+  if prop == "exactZoom" then return B.caps.nativeZoom, B.caps.nativeZoom and "" or "requires TortoiseCamera.dll" end
+  if prop == "actioncam" then return B.caps.nativeActionCam, B.caps.nativeActionCam and "" or "skipped when UnitXP_SP3 offsets respected" end
+  if prop == "zoom" then return B.caps.stockZoom, B.caps.stockZoom and "" or "CameraZoomIn/Out not available" end
+  if prop == "yaw" then return B.caps.stockYaw, B.caps.stockYaw and "" or "MoveViewStart not available" end
+  return false, "not supported"
 end
 
 function B:Describe()
   local out = {}
+  if B.caps.nativeDll then
+    table.insert(out, "TortoiseCamera.dll v" .. tostring(B.caps.nativeVersion) .. " ACTIVE (fov=" .. tostring(B.caps.nativeFov) .. " zoom=" .. tostring(B.caps.nativeZoom) .. " actioncam=" .. tostring(B.caps.nativeActionCam) .. ")")
+  else
+    table.insert(out, "TortoiseCamera.dll: NOT loaded (stock Lua fallback)")
+  end
   table.insert(out, "backends: stock(zoom=" .. tostring(B.caps.stockZoom) .. ", yaw=" .. tostring(B.caps.stockYaw) .. ")")
   if B.caps.unitxp then
-    table.insert(out, "detected UnitXP SP3" .. (B.caps.unitxpVersion and (" v" .. B.caps.unitxpVersion) or "") .. " (presence only; not used in R1)")
+    table.insert(out, "UnitXP SP3: detected" .. (B.caps.unitxpVersion and (" v" .. B.caps.unitxpVersion) or ""))
   else
     table.insert(out, "UnitXP SP3: not detected")
   end
-  table.insert(out, "SuperWoW: " .. (B.caps.superwow and "detected" or "not detected") .. " (never required)")
-  table.insert(out, "Nampower: " .. (B.caps.nampower and "detected" or "not detected") .. " | VanillaHelpers: " .. (B.caps.vanillahelpers and "detected" or "not detected") .. " | ComfyAtmosphere: " .. (B.caps.comfyatmosphere and "detected" or "not detected"))
+  table.insert(out, "SuperWoW: " .. (B.caps.superwow and "detected" or "not detected") .. " | Nampower: " .. (B.caps.nampower and "detected" or "not detected") .. " | ComfyAtmosphere: " .. (B.caps.comfyatmosphere and "detected" or "not detected"))
   return out
 end
 
--- Stock backend: apply a property value (only in stock mode; R1 never writes automatically unless
--- a profile effect exists; tests may call directly with an approved backend value).
 function B:Apply(prop, value)
-  if prop == "zoom" then
-    return self:ApplyZoomDelta(value)
-  elseif prop == "yaw" then
-    return self:ApplyYaw(value)
+  if prop == "zoom" then return self:ApplyZoomDelta(value)
+  elseif prop == "yaw" then return self:ApplyYaw(value)
+  elseif prop == "fovDelta" then return self:SetNative("fov_delta", value)
+  elseif prop == "exactZoom" then
+    self:SetNative("zoom_target", value)
+    return self:SetNative("zoom_active", true)
   end
   return false, "E_UNSUPPORTED"
 end
 
--- Apply an incremental zoom delta (in "steps"), only if capability exists.
--- Ownership: remembers cumulative delta so restore can reverse it.
 function B:ApplyZoomDelta(steps)
   if not B.caps.stockZoom then return false, "E_UNSUPPORTED" end
   if type(steps) ~= "number" or steps ~= steps or (steps - steps) ~= 0 then return false, "E_NOT_FINITE" end
@@ -106,7 +190,7 @@ function B:ApplyZoomDelta(steps)
   return true, "OK"
 end
 
-function B:ApplyYaw(direction) -- direction: -1 left, +1 right, 0 stop
+function B:ApplyYaw(direction)
   if not B.caps.stockYaw then return false, "E_UNSUPPORTED" end
   if B.owned.yawActive then
     MoveViewLeftStop(); MoveViewRightStop()
@@ -120,6 +204,13 @@ function B:ApplyYaw(direction) -- direction: -1 left, +1 right, 0 stop
 end
 
 function B:ReleaseAll()
+  if B.caps.nativeDll then
+    B:SetNative("fov_delta", 0)
+    B:SetNative("zoom_active", false)
+    if not TC.state.enabled or TC.state.emergencyDisabled then
+      B:ResetNative()
+    end
+  end
   if B.caps.stockZoom and (B.owned.zoomDelta or 0) ~= 0 then
     local z = B.owned.zoomDelta
     if z > 0 then CameraZoomOut(z) else CameraZoomIn(-z) end

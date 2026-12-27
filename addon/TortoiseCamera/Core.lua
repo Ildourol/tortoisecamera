@@ -1,15 +1,13 @@
--- TortoiseCamera Core.lua (R1, Lua 5.0 compatible, Interface 11200)
--- Namespace, lifecycle, event routing, slash commands, keybindings, diagnostics ring buffer.
--- No # operator, no goto, no table.unpack, no C_Timer, no hooksecurefunc, no modern Settings API.
+-- TortoiseCamera Core.lua (v0.2.0-r2, Lua 5.0 compatible, Interface 11200)
+-- Lifecycle, event routing (including dialogue/combat/death), slash commands, keybindings, diagnostics.
 
 if type(TortoiseCamera) ~= "table" then TortoiseCamera = {} end
 local TC = TortoiseCamera
 
-TC.VERSION = "0.1.0-r1"
+TC.VERSION = "0.2.0-r2"
 TC.ADDON = "TortoiseCamera"
 TC.SCHEMA_VERSION = 1
 
--- Runtime state (never persisted except where noted)
 TC.state = {
   initialized = false,
   loaded = false,
@@ -72,7 +70,6 @@ function TC:ReportError(where, err)
   self:Print("|cffff5555error|r " .. msg)
 end
 
--- Safe call wrapper: never lets an error escape into the client's event handler.
 -- Fixed arguments instead of Lua 5.1 '...' varargs (syntax error in Lua 5.0 / 1.12.1).
 function TC:Safe(where, fn, a1, a2, a3, a4)
   local ok, err = pcall(fn, a1, a2, a3, a4)
@@ -82,9 +79,6 @@ function TC:Safe(where, fn, a1, a2, a3, a4)
   return ok, err
 end
 
----------------------------------------------------------------------------
--- Lifecycle
----------------------------------------------------------------------------
 function TC:Initialize()
   if TC.state.initialized then return end
   TC.state.initialized = true
@@ -92,6 +86,7 @@ function TC:Initialize()
   if TC.Backend and TC.Backend.Discover then TC.Backend:Discover() end
   if TC.Engine and TC.Engine.Reset then TC.Engine:Reset() end
   TC.state.enabled = TC.Settings and TC.Settings:Get("enabled") or false
+  if TC.Backend and TC.Backend.SyncAllFromSettings then TC.Backend:SyncAllFromSettings() end
   TC:RegisterEvents()
   if TC.UI and TC.UI.Build then TC:Safe("UI.Build", TC.UI.Build, TC.UI) end
   TC:Trace("initialized " .. TC.VERSION)
@@ -109,6 +104,20 @@ function TC:RegisterEvents()
     "ZONE_CHANGED_INDOORS",
     "ZONE_CHANGED_NEW_AREA",
     "PLAYER_REGEN_DISABLED",
+    "PLAYER_REGEN_ENABLED",
+    "PLAYER_DEAD",
+    "PLAYER_ALIVE",
+    "PLAYER_UNGHOST",
+    "GOSSIP_SHOW",
+    "GOSSIP_CLOSED",
+    "QUEST_DETAIL",
+    "QUEST_PROGRESS",
+    "QUEST_COMPLETE",
+    "QUEST_FINISHED",
+    "MERCHANT_SHOW",
+    "MERCHANT_CLOSED",
+    "TAXIMAP_OPENED",
+    "TAXIMAP_CLOSED",
     "VARIABLES_LOADED",
   }
   local i
@@ -119,9 +128,7 @@ end
 
 function TC:OnEvent(event, arg1)
   if event == "ADDON_LOADED" then
-    if arg1 == TC.ADDON then
-      TC:Safe("Initialize", TC.Initialize, TC)
-    end
+    if arg1 == TC.ADDON then TC:Safe("Initialize", TC.Initialize, TC) end
     return
   end
   if event == "VARIABLES_LOADED" then
@@ -131,24 +138,42 @@ function TC:OnEvent(event, arg1)
   if event == "PLAYER_ENTERING_WORLD" then
     TC.state.loaded = true
     TC.state.loadingUntil = (GetTime() or 0) + 2.0
-    TC:Trace("PLAYER_ENTERING_WORLD")
     if TC.Engine and TC.Engine.OnWorldEnter then TC:Safe("Engine.OnWorldEnter", TC.Engine.OnWorldEnter, TC.Engine) end
+    if TC.Backend and TC.Backend.SyncAllFromSettings then TC.Backend:SyncAllFromSettings() end
     return
   end
   if event == "PLAYER_LEAVING_WORLD" or event == "PLAYER_LOGOUT" then
-    TC:Trace(event)
     TC:Safe("restore", TC.RestoreOwned, TC)
     return
   end
   if event == "PLAYER_LOGIN" then
     TC.state.loaded = true
-    TC:Trace("PLAYER_LOGIN")
     return
   end
   if event == "PLAYER_REGEN_DISABLED" then
     if TC.Engine and TC.Engine.SetContextFlag then TC.Engine:SetContextFlag("inCombat", true) end
     return
   end
+  if event == "PLAYER_REGEN_ENABLED" then
+    if TC.Engine and TC.Engine.SetContextFlag then TC.Engine:SetContextFlag("inCombat", false) end
+    return
+  end
+  if event == "PLAYER_DEAD" then
+    if TC.Engine and TC.Engine.ClearDialogueImmediate then TC.Engine:ClearDialogueImmediate() end
+    return
+  end
+  -- Dialogue open/close events (0.15s close grace in Engine)
+  if event == "GOSSIP_SHOW" then if TC.Engine then TC.Engine:OnDialogueOpen("gossip") end return end
+  if event == "GOSSIP_CLOSED" then if TC.Engine then TC.Engine:OnDialogueClose("gossip") end return end
+  if event == "QUEST_DETAIL" or event == "QUEST_PROGRESS" or event == "QUEST_COMPLETE" then
+    if TC.Engine then TC.Engine:OnDialogueOpen("quest") end
+    return
+  end
+  if event == "QUEST_FINISHED" then if TC.Engine then TC.Engine:OnDialogueClose("quest") end return end
+  if event == "MERCHANT_SHOW" then if TC.Engine then TC.Engine:OnDialogueOpen("merchant") end return end
+  if event == "MERCHANT_CLOSED" then if TC.Engine then TC.Engine:OnDialogueClose("merchant") end return end
+  if event == "TAXIMAP_OPENED" then if TC.Engine then TC.Engine:OnDialogueOpen("taxi") end return end
+  if event == "TAXIMAP_CLOSED" then if TC.Engine then TC.Engine:OnDialogueClose("taxi") end return end
   if event == "ZONE_CHANGED" or event == "ZONE_CHANGED_INDOORS" or event == "ZONE_CHANGED_NEW_AREA" then
     if TC.Engine and TC.Engine.OnZoneChanged then TC:Safe("Engine.OnZoneChanged", TC.Engine.OnZoneChanged, TC.Engine) end
     return
@@ -164,19 +189,13 @@ function TC:RestoreOwned()
   if TC.Engine and TC.Engine.ReleaseAll then TC:Safe("Engine.ReleaseAll", TC.Engine.ReleaseAll, TC.Engine) end
 end
 
----------------------------------------------------------------------------
--- Master enable / disable (emergency reset restores owned camera changes)
----------------------------------------------------------------------------
 function TC:SetEnabled(flag)
   flag = flag and true or false
-  if flag then
-    TC.state.emergencyDisabled = false
-  end
+  if flag then TC.state.emergencyDisabled = false end
   TC.state.enabled = flag
   if TC.Settings and TC.Settings.Set then TC.Settings:Set("enabled", flag, true) end
-  if not flag then
-    TC:RestoreOwned()
-  end
+  if TC.Backend and TC.Backend.SyncAllFromSettings then TC.Backend:SyncAllFromSettings() end
+  if not flag then TC:RestoreOwned() end
   TC:Trace("enabled=" .. tostring(flag))
 end
 
@@ -185,7 +204,6 @@ function TC:EmergencyDisable()
   TC.state.enabled = false
   if TC.Settings and TC.Settings.Set then TC.Settings:Set("enabled", false, true) end
   TC:RestoreOwned()
-  TC:Trace("emergency disable")
   TC:Print("disabled (emergency). Camera restored to stock.")
 end
 
@@ -195,24 +213,20 @@ function TC:ResetAll()
   TC.state.enabled = false
   TC.state.emergencyDisabled = false
   if TC.Engine and TC.Engine.Reset then TC.Engine:Reset() end
-  TC:Trace("reset all")
+  if TC.Backend and TC.Backend.ResetNative then TC.Backend:ResetNative() end
   TC:Print("reset to Classic (stock defaults).")
 end
 
----------------------------------------------------------------------------
--- Status / diagnostics
----------------------------------------------------------------------------
 function TC:StatusLines()
   local lines = {}
-  table.insert(lines, "TortoiseCamera " .. TC.VERSION .. " | enabled=" .. tostring(TC.state.enabled))
+  table.insert(lines, "TortoiseCamera " .. TC.VERSION .. " | enabled=" .. tostring(TC.state.enabled) .. " | profile=" .. tostring(TC.Engine and TC.Engine.current or "?"))
   if TC.Backend and TC.Backend.Describe then
     local b = TC.Backend:Describe()
     local i
     for i = 1, table.getn(b) do table.insert(lines, b[i]) end
   end
   if TC.Settings and TC.Settings.Get then
-    table.insert(lines, "preset=" .. tostring(TC.Settings:Get("preset")) .. " backend=" .. tostring(TC.Settings:Get("backend")))
-    table.insert(lines, "zoom.step=" .. tostring(TC.Settings:Get("zoom.step")) .. " zoom.smoothTauSec=" .. tostring(TC.Settings:Get("zoom.smoothTauSec")))
+    table.insert(lines, "preset=" .. tostring(TC.Settings:Get("preset")) .. " fovOvr=" .. tostring(TC.Settings:Get("native.fovOverride")) .. " fov=" .. tostring(TC.Settings:Get("native.baseFovDeg")) .. " sx=" .. tostring(TC.Settings:Get("native.shoulderX")) .. " vz=" .. tostring(TC.Settings:Get("native.verticalZ")))
   end
   if TC.state.lastError then table.insert(lines, "lastError=" .. tostring(TC.state.lastError)) end
   return lines
@@ -235,9 +249,6 @@ function TC:PrintDiag()
   end
 end
 
----------------------------------------------------------------------------
--- Slash command handler
----------------------------------------------------------------------------
 function TC:HandleCommand(msg)
   msg = string.lower(string.gsub(tostring(msg or ""), "^%s+", ""))
   msg = string.gsub(msg, "%s+$", "")
@@ -246,47 +257,83 @@ function TC:HandleCommand(msg)
   local rest = c2 or ""
 
   if cmd == "" or cmd == "help" then
-    TC:Print("commands: /tc panel | on | off | disable | reset | status | diag | trace on|off | preset classic | export | import <text>")
+    TC:Print("commands: /tc panel | on | off | disable | reset | preset classic|actioncam|comfort | swap | fov <45-130|off> | zoom <1-50|off> | saveini | status | diag | trace on|off | export | import <text>")
     return
   end
   if cmd == "panel" or cmd == "config" or cmd == "options" then
     if TC.UI and TC.UI.Toggle then TC.UI:Toggle() end
     return
   end
-  if cmd == "on" then
-    TC:SetEnabled(true); TC:Print("enabled. Defaults are stock behaviour; change settings in /tc panel."); return
+  if cmd == "on" then TC:SetEnabled(true); TC:Print("enabled."); return end
+  if cmd == "off" then TC:SetEnabled(false); TC:Print("disabled. Camera restored."); return end
+  if cmd == "disable" or cmd == "panic" then TC:EmergencyDisable(); return end
+  if cmd == "reset" then TC:ResetAll(); return end
+  if cmd == "status" then TC:PrintStatus(); return end
+  if cmd == "diag" then TC:PrintDiag(); return end
+  if cmd == "swap" then
+    local sx = TC.Backend and TC.Backend:SwapShoulder()
+    if sx then TC:Print("shoulder swapped -> " .. string.format("%.2f", sx))
+    else TC:Print("swap requires TortoiseCamera.dll") end
+    return
   end
-  if cmd == "off" then
-    TC:SetEnabled(false); TC:Print("disabled. Camera restored."); return
+  if cmd == "fov" then
+    if rest == "off" then
+      TC.Settings:Set("native.fovOverride", false, true)
+      if TC.Backend then TC.Backend:SetNative("fov_override", false) end
+      TC:Print("FOV override OFF.")
+      return
+    end
+    local n = tonumber(rest)
+    if n then
+      local v, ok = TC.Settings:Validate("native.baseFovDeg", n)
+      if ok then
+        TC.Settings:Set("native.baseFovDeg", v, true)
+        TC.Settings:Set("native.fovOverride", true, true)
+        if TC.Backend then TC.Backend:SetNative("base_fov_deg", v); TC.Backend:SetNative("fov_override", true) end
+        TC:Print("FOV set to " .. string.format("%.1f", v) .. " deg (requires TortoiseCamera.dll).")
+        return
+      end
+    end
+    TC:Print("usage: /tc fov <45-130|off>")
+    return
   end
-  if cmd == "disable" or cmd == "panic" then
-    TC:EmergencyDisable(); return
+  if cmd == "zoom" then
+    if rest == "off" then
+      if TC.Backend then TC.Backend:SetNative("zoom_active", false) end
+      TC:Print("exact zoom override OFF.")
+      return
+    end
+    local n = tonumber(rest)
+    if n and n >= 1 and n <= 50 then
+      if TC.Backend and TC.Backend.caps.nativeDll then
+        TC.Backend:Apply("exactZoom", n)
+        TC:Print("exact zoom target: " .. string.format("%.1f", n))
+      else
+        TC:Print("exact zoom requires TortoiseCamera.dll")
+      end
+      return
+    end
+    TC:Print("usage: /tc zoom <1-50|off>")
+    return
   end
-  if cmd == "reset" then
-    TC:ResetAll(); return
-  end
-  if cmd == "status" then
-    TC:PrintStatus(); return
-  end
-  if cmd == "diag" then
-    TC:PrintDiag(); return
+  if cmd == "saveini" then
+    if TC.Backend and TC.Backend:SaveIni() then TC:Print("saved settings to TortoiseCamera.ini.")
+    else TC:Print("saveini requires TortoiseCamera.dll.") end
+    return
   end
   if cmd == "trace" then
-    if rest == "on" then TC.state.trace = true; TC:Print("trace on (in-memory ring buffer only).")
+    if rest == "on" then TC.state.trace = true; TC:Print("trace on.")
     elseif rest == "off" then TC.state.trace = false; TC:Print("trace off.")
     else TC:Print("usage: /tc trace on|off") end
     return
   end
   if cmd == "preset" then
-    if rest == "" then TC:Print("available preset: classic"); return end
+    if rest == "" then TC:Print("presets: classic | actioncam | comfort"); return end
     local ok, err = TC.Settings:ApplyPreset(rest)
-    if ok then TC:Print("preset applied: " .. rest) else TC:Print("preset not available: " .. tostring(err)) end
+    if ok then TC:Print("preset applied: " .. rest) else TC:Print("preset error: " .. tostring(err)) end
     return
   end
-  if cmd == "export" then
-    TC:Print("export: " .. tostring(TC.Settings:Export()))
-    return
-  end
+  if cmd == "export" then TC:Print("export: " .. tostring(TC.Settings:Export())); return end
   if cmd == "import" then
     local ok, err = TC.Settings:Import(rest)
     if ok then TC:Print("imported " .. tostring(err) .. " setting(s).") else TC:Print("import rejected: " .. tostring(err)) end
@@ -295,9 +342,6 @@ function TC:HandleCommand(msg)
   TC:Print("unknown command '" .. cmd .. "'. Try /tc help.")
 end
 
----------------------------------------------------------------------------
--- Bootstrap frames
----------------------------------------------------------------------------
 local boot = CreateFrame("Frame", "TortoiseCameraBootFrame", UIParent)
 boot:RegisterEvent("ADDON_LOADED")
 boot:SetScript("OnEvent", function()
@@ -323,11 +367,11 @@ SlashCmdList["TORTOISECAMERA"] = function(msg)
   TC:Safe("HandleCommand", TC.HandleCommand, TC, msg)
 end
 
--- Keybindings (registered in Bindings.xml; default unbound)
 BINDING_HEADER_TORTOISECAMERA = "TortoiseCamera"
 BINDING_NAME_TORTOISECAMERA_TOGGLE = "Toggle TortoiseCamera on/off"
 BINDING_NAME_TORTOISECAMERA_DISABLE = "Emergency disable (restore stock camera)"
 BINDING_NAME_TORTOISECAMERA_PANEL = "Open settings panel"
+BINDING_NAME_TORTOISECAMERA_SWAP = "Swap ActionCam shoulder side"
 
 function TortoiseCamera_Toggle()
   if TC.state.enabled then TC:SetEnabled(false) else TC:SetEnabled(true) end
@@ -339,4 +383,8 @@ end
 
 function TortoiseCamera_OpenPanel()
   if TC.UI and TC.UI.Toggle then TC.UI:Toggle() end
+end
+
+function TortoiseCamera_SwapShoulder()
+  if TC.Backend then TC.Backend:SwapShoulder() end
 end

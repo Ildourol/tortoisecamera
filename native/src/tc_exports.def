@@ -1,0 +1,4 @@
+EXPORTS
+    Load
+    TC_GetVersion
+    TC_IsActive

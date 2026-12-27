@@ -1,24 +1,23 @@
--- TortoiseCamera Engine.lua (R1, Lua 5.0 compatible)
--- Pure-Lua policy core: normalized context, verified-signal situation detection (R1: combat/loading only),
--- priority arbitration with hysteresis, additive/exclusive effect blending, frame-rate independent
--- exponential smoothing with dt clamping, ownership tokens and restore-only-owned semantics,
--- manual-input override grace, single scheduler step. No backend code here.
+-- TortoiseCamera Engine.lua (v0.2.0-r2, Lua 5.0 compatible)
+-- Pure-Lua policy core: verified-signal situation detection (DEAD, DIALOGUE, COMBAT, DEFAULT),
+-- 0.15s dialogue close grace with snapshot/restore, priority arbitration with hysteresis,
+-- additive/exclusive effect blending, frame-rate independent exponential smoothing, ownership tokens.
 
 if type(TortoiseCamera) ~= "table" then TortoiseCamera = {} end
 local TC = TortoiseCamera
 TC.Engine = {}
 local E = TC.Engine
 
--- Priority ranks (proposed order TC-ADR-011; owner may ratify later)
 E.PRIORITY = {
-  SUSPENDED = 100,     -- emergency disable / unsupported build / backend failure
-  CINEMATIC = 90,      -- native cinematic or loading state
-  MANUAL = 80,         -- explicit temporary manual override
-  INPUT_GRACE = 70,    -- manual input grace (user steering)
-  DIALOGUE = 60,       -- R3
-  COMBAT = 50,         -- R2
-  MOVEMENT = 40,       -- R2/R3
-  EXPLORATION = 30,    -- R2/R3
+  SUSPENDED = 100,
+  DEAD = 95,
+  CINEMATIC = 90,
+  MANUAL = 80,
+  DIALOGUE = 75,
+  INPUT_GRACE = 70,
+  COMBAT = 50,
+  MOVEMENT = 40,
+  EXPLORATION = 30,
   DEFAULT = 10,
 }
 
@@ -27,6 +26,15 @@ E.TAU_MIN = 0.02
 E.EPSILON = 0.0001
 E.INPUT_GRACE_DEFAULT = 1.5
 E.DEBOUNCE_DEFAULT = 0.15
+E.DIALOGUE_GRACE = 0.15
+
+-- Clean-room target deltas (actioncam baseline; comfort/classic scale these)
+E.SITUATIONS = {
+  DEFAULT  = { fovDelta =  0, shoulderBias =  0.00 },
+  COMBAT   = { fovDelta =  4, shoulderBias =  0.15 },
+  DIALOGUE = { fovDelta = -6, shoulderBias = -0.35 },
+  DEAD     = { fovDelta =  0, shoulderBias =  0.00 },
+}
 
 function E:Reset()
   self.time = 0
@@ -41,6 +49,9 @@ function E:Reset()
   self.zoneDirty = false
   self.owns = {}
   self.inputCount = 0
+  self.dialogueWindow = nil
+  self.dialogueCloseAt = nil
+  self.lastSentFovDelta = nil
 end
 
 function E:Init()
@@ -48,7 +59,36 @@ function E:Init()
 end
 
 function E:SetContextFlag(flag, value)
-  if flag == "inCombat" then self.lastCombat = value and true or false end
+  if flag == "inCombat" then
+    self.lastCombat = value and true or false
+    if self.lastCombat and self.dialogueWindow then
+      -- Combat interrupts dialogue camera immediately
+      self.dialogueWindow = nil
+      self.dialogueCloseAt = nil
+      TC:Trace("dialogue interrupted by combat")
+    end
+  end
+end
+
+function E:OnDialogueOpen(group)
+  self:Init()
+  if TC.Settings and TC.Settings:Get("native.dialogueEnabled") == false then return end
+  self.dialogueCloseAt = nil
+  self.dialogueWindow = group
+  TC:Trace("dialogue open: " .. tostring(group))
+end
+
+function E:OnDialogueClose(group)
+  self:Init()
+  if self.dialogueWindow == group then
+    self.dialogueCloseAt = (self.time or 0) + E.DIALOGUE_GRACE
+    TC:Trace("dialogue close grace: " .. tostring(group))
+  end
+end
+
+function E:ClearDialogueImmediate()
+  self.dialogueWindow = nil
+  self.dialogueCloseAt = nil
 end
 
 function E:OnZoneChanged()
@@ -57,24 +97,29 @@ end
 
 function E:OnWorldEnter()
   self.zoneDirty = true
+  self:ClearDialogueImmediate()
 end
 
--- Situation detection: R1 only verified signals (combat via query, loading transient window)
 function E:Detect(ctx)
   local best = "DEFAULT"
   local bestRank = E.PRIORITY.DEFAULT
+  if ctx.dead then
+    return "DEAD", E.PRIORITY.DEAD
+  end
   if ctx.loading then
     if E.PRIORITY.CINEMATIC > bestRank then best = "CINEMATIC"; bestRank = E.PRIORITY.CINEMATIC end
   end
-  if ctx.inCombat then
-    if E.PRIORITY.COMBAT > bestRank then best = "COMBAT"; bestRank = E.PRIORITY.COMBAT end
+  if ctx.dialogue and E.PRIORITY.DIALOGUE > bestRank then
+    best = "DIALOGUE"; bestRank = E.PRIORITY.DIALOGUE
+  end
+  if ctx.inCombat and E.PRIORITY.COMBAT > bestRank then
+    best = "COMBAT"; bestRank = E.PRIORITY.COMBAT
   end
   return best, bestRank
 end
 
--- Resolve profile with hysteresis (enter debounce; stay if tie)
 function E:Resolve(ctx, dt)
-  local candidate, rank = self:Detect(ctx)
+  local candidate = self:Detect(ctx)
   if candidate == self.current then
     self.pending = nil
     return self.current
@@ -90,7 +135,6 @@ function E:Resolve(ctx, dt)
   return self.current
 end
 
--- Build normalized context from verified APIs only
 function E:BuildContext(now)
   local ctx = {}
   ctx.now = now
@@ -101,29 +145,36 @@ function E:BuildContext(now)
   end
   ctx.loading = (now < (TC.state.loadingUntil or 0))
   ctx.dead = false
-  if UnitIsDead then
+  if UnitIsDeadOrGhost then
+    local ok, v = pcall(UnitIsDeadOrGhost, "player")
+    if ok and v then ctx.dead = true end
+  elseif UnitIsDead then
     local ok, v = pcall(UnitIsDead, "player")
     if ok and v then ctx.dead = true end
   end
+  ctx.dialogue = (self.dialogueWindow ~= nil)
   ctx.manual = (now < (self.manualUntil or 0))
   ctx.enabled = TC.state.enabled and not TC.state.emergencyDisabled
   return ctx
 end
 
--- Effects for the chosen profile (R1: profiles carry no automated camera writes by default)
 function E:EffectsFor(profile, ctx)
-  -- R1 scope: Classic/default behaviour means no automated camera movement unless the user
-  -- explicitly changes zoom through the panel or toggles a future feature. We therefore return
-  -- an empty effect table for every R1 profile; the machinery below is exercised by tests.
   local effects = {}
   if not ctx.enabled then return effects end
+  if not TC.Backend or not TC.Backend.caps or not TC.Backend.caps.nativeDll then
+    return effects
+  end
+  local preset = (TC.Settings and TC.Settings:Get("preset")) or "classic"
+  if preset == "classic" then return effects end
+  local sit = E.SITUATIONS[profile] or E.SITUATIONS.DEFAULT
+  local fovScale = (preset == "comfort") and 0.4 or 1.0
+  if sit.fovDelta ~= 0 then
+    table.insert(effects, { property = "fovDelta", kind = "exclusive", value = sit.fovDelta * fovScale })
+  end
   return effects
 end
 
--- Blend additive and exclusive effects deterministically.
--- effects: list of {property=string, kind="additive"|"exclusive", value=number}
--- returns table property -> {value=number, kind=...}
-function E:Blend(effects, caps)
+function E:Blend(effects)
   local out = {}
   local exclusive = {}
   local additive = {}
@@ -149,7 +200,6 @@ function E:Blend(effects, caps)
   return out
 end
 
--- Frame-rate independent exponential smoothing: alpha = 1 - exp(-dt / tau)
 function E:StepValue(current, target, dt, tau)
   if tau == nil or tau <= 0 then return target end
   if tau < E.TAU_MIN then tau = E.TAU_MIN end
@@ -162,13 +212,20 @@ function E:StepValue(current, target, dt, tau)
   return nextValue
 end
 
--- Scheduler step: called once per frame with elapsed seconds
 function E:Step(dt)
   if not self.time then self:Reset() end
   if type(dt) ~= "number" or dt ~= dt or dt < 0 then dt = 0 end
   if dt > E.DT_MAX then dt = E.DT_MAX end
   self.time = self.time + dt
   local now = self.time
+
+  -- Resolve 0.15s dialogue close grace timer
+  if self.dialogueCloseAt and now >= self.dialogueCloseAt then
+    self.dialogueCloseAt = nil
+    self.dialogueWindow = nil
+    TC:Trace("dialogue closed after grace")
+  end
+
   local ctx = self:BuildContext(now)
   if not ctx.enabled then
     if self.current ~= "SUSPENDED" then
@@ -180,50 +237,43 @@ function E:Step(dt)
   end
   if self.current == "SUSPENDED" then self.current = "DEFAULT" end
   local profile = self:Resolve(ctx, dt)
+
+  -- Push live movement state to TortoiseCamera.dll (only when API exists)
+  if TC.Backend and TC.Backend.caps and TC.Backend.caps.nativeDll and GetUnitSpeed then
+    local ok, spd = pcall(GetUnitSpeed, "player")
+    if ok and type(spd) == "number" then
+      TC.Backend:SetNative("moving", spd > 0.1)
+    end
+  end
+
   local effects = self:EffectsFor(profile, ctx)
   local blended = self:Blend(effects)
-  local prop, eff
-  for prop, eff in pairs(blended) do
-    local cur = self.smoothed[prop]
-    if cur == nil then cur = 0 end
-    local tau = (TC.Settings and TC.Settings:Get("zoom.smoothTauSec")) or 0.12
-    local nv = self:StepValue(cur, eff.value, dt, tau)
-    self.smoothed[prop] = nv
-    self.targets[prop] = eff.value
-    if TC.Backend and TC.Backend.Apply then TC.Backend:Apply(prop, nv) end
-  end
-  -- Properties that were previously driven but are no longer in blended effects relax to 0
-  local p
-  for p, cur in pairs(self.smoothed) do
-    if blended[p] == nil and cur ~= 0 then
-      local nv = self:StepValue(cur, 0, dt, (TC.Settings and TC.Settings:Get("zoom.smoothTauSec")) or 0.12)
-      self.smoothed[p] = nv
-      if TC.Backend and TC.Backend.Apply then TC.Backend:Apply(p, nv) end
+  local fovEff = blended["fovDelta"]
+  local targetFov = fovEff and fovEff.value or 0
+  if TC.Backend and TC.Backend.caps and TC.Backend.caps.nativeDll then
+    if self.lastSentFovDelta ~= targetFov then
+      self.lastSentFovDelta = targetFov
+      TC.Backend:SetNative("fov_delta", targetFov)
     end
   end
 end
 
--- Manual input pulse: automated effects yield for a grace window
 function E:NotifyManualInput()
   self:Init()
-  local grace = E.INPUT_GRACE_DEFAULT
-  self.manualUntil = self.time + grace
+  self.manualUntil = self.time + E.INPUT_GRACE_DEFAULT
   self.inputCount = (self.inputCount or 0) + 1
   TC:Trace("manual input pulse #" .. tostring(self.inputCount))
 end
 
 function E:ReleaseAll()
-  local prop
-  for prop, _ in pairs(self.smoothed) do
-    self.smoothed[prop] = 0
-    if TC.Backend and TC.Backend.Apply then TC.Backend:Apply(prop, 0) end
-  end
+  self:ClearDialogueImmediate()
+  self.lastSentFovDelta = nil
   self.smoothed = {}
   self.targets = {}
   self.owns = {}
+  if TC.Backend and TC.Backend.ReleaseAll then TC.Backend:ReleaseAll() end
 end
 
--- Ownership API used by backends (one owner per property)
 function E:Acquire(prop, owner)
   if self.owns[prop] == nil or self.owns[prop] == owner then
     self.owns[prop] = owner
@@ -240,7 +290,6 @@ function E:Release(prop, owner)
   if self.owns[prop] == owner then self.owns[prop] = nil end
 end
 
--- Pure helpers exposed for offline tests
 E._internal = {
   isFinite = function(v) return type(v) == "number" and v == v and (v - v) == 0 end,
 }

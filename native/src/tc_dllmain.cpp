@@ -1,0 +1,628 @@
+// TortoiseCamera.dll — clean-room MIT native camera plugin for Turtle WoW 1.18.1 (build 7272)
+// Loaded via VanillaFixes.exe dlls.txt. Fingerprint-gated to verified WoW.exe SHA-256.
+// Chained MinHook detours coexist cleanly with UnitXP_SP3.dll, SuperWoWhook.dll, nampower.dll, comfyatmos.dll.
+
+#include <windows.h>
+#include <MinHook.h>
+
+#include <cmath>
+#include <cstdint>
+#include <cstdio>
+#include <cstring>
+#include <string>
+
+#include "tc_config.h"
+#include "tc_logger.h"
+#include "tc_math.h"
+#include "tc_sha256.h"
+
+namespace {
+
+constexpr const char* kVersion = "0.2.0-r2";
+constexpr const char* kAllowedSha256_7272 = "4cbd65ebf2f3f88dc1e52f76af783639b9dc17dda7314650d0ac3440a6b71ff1";
+
+// WoW 1.12.1 / 1.18.1 (build 7272) base VAs (verified against WoW.exe bytes on disk)
+constexpr uint32_t kDefaultImageBase = 0x00400000u;
+constexpr uint32_t kVA_CGCameraUpdate = 0x00511BC0u;
+constexpr uint32_t kVA_LuaDispatch = 0x00517350u;
+constexpr uint32_t kVA_MaxCamDistFloat = 0x008089A4u; // RVA 0x4089A4 (.rdata)
+constexpr uint32_t kVA_LuaGetTop = 0x006F3070u;
+constexpr uint32_t kVA_LuaToString = 0x006F3690u;
+constexpr uint32_t kVA_LuaToNumber = 0x006F3620u;
+constexpr uint32_t kVA_LuaIsNumber = 0x006F34D0u;
+constexpr uint32_t kVA_LuaToBoolean = 0x006F3660u;
+constexpr uint32_t kVA_LuaPushNil = 0x006F37F0u;
+constexpr uint32_t kVA_LuaPushBoolean = 0x006F39F0u;
+constexpr uint32_t kVA_LuaPushNumber = 0x006F3810u;
+constexpr uint32_t kVA_LuaPushString = 0x006F3890u;
+
+// Camera object offsets (verified 1.12.1 CGCamera layout)
+constexpr uint32_t kCamOff_Pos = 0x08u;            // Vec3
+constexpr uint32_t kCamOff_Forward = 0x14u;        // Vec3
+constexpr uint32_t kCamOff_Right = 0x20u;          // Vec3
+constexpr uint32_t kCamOff_Up = 0x2Cu;             // Vec3
+constexpr uint32_t kCamOff_Fov = 0x40u;            // float (radians)
+constexpr uint32_t kCamOff_CurrentDist = 0xECu;    // float
+constexpr uint32_t kCamOff_DesiredDist = 0x198u;   // float
+
+// Expected x86 prologues verified against build 7272 WoW.exe
+constexpr uint8_t kPrologue_CamUpdate[6] = { 0x56, 0x8B, 0xF2, 0x85, 0xF6, 0x57 };
+constexpr uint8_t kPrologue_LuaDispatch[6] = { 0x55, 0x8B, 0xEC, 0x83, 0xEC, 0x08 };
+
+// Calling conventions (verified against Vanilla 1.12.1 client)
+using FnCameraUpdate = int(__fastcall*)(void* unknown1, uint32_t camera);
+using FnLuaCFunction = int(__fastcall*)(void* L);
+using FnLuaGetTop = int(__fastcall*)(void* L);
+using FnLuaToString = const char* (__fastcall*)(void* L, int idx);
+using FnLuaToNumber = double(__fastcall*)(void* L, int idx);
+using FnLuaIsNumber = int(__fastcall*)(void* L, int idx);
+using FnLuaToBoolean = int(__fastcall*)(void* L, int idx);
+using FnLuaPushNil = void(__fastcall*)(void* L);
+using FnLuaPushBoolean = void(__fastcall*)(void* L, int val);
+using FnLuaPushNumber = void(__fastcall*)(void* L, double val);
+using FnLuaPushString = void(__fastcall*)(void* L, const char* s);
+
+// Resolved function pointers
+FnLuaGetTop p_lua_gettop = nullptr;
+FnLuaToString p_lua_tostring = nullptr;
+FnLuaToNumber p_lua_tonumber = nullptr;
+FnLuaIsNumber p_lua_isnumber = nullptr;
+FnLuaToBoolean p_lua_toboolean = nullptr;
+FnLuaPushNil p_lua_pushnil = nullptr;
+FnLuaPushBoolean p_lua_pushboolean = nullptr;
+FnLuaPushNumber p_lua_pushnumber = nullptr;
+FnLuaPushString p_lua_pushstring = nullptr;
+
+FnCameraUpdate g_origCameraUpdate = nullptr;
+FnLuaCFunction g_origLuaDispatch = nullptr;
+
+// Module & runtime state
+HMODULE g_self = nullptr;
+uintptr_t g_baseSlide = 0;
+wchar_t g_wowDir[MAX_PATH] = {};
+wchar_t g_iniPath[MAX_PATH] = {};
+tc::Logger g_log;
+tc::Config g_cfg;
+
+bool g_loadCalled = false;
+bool g_active = false;
+bool g_hasUnitXP = false;
+bool g_hasSuperWoW = false;
+bool g_hasNampower = false;
+bool g_hasComfyAtmos = false;
+bool g_minhookReady = false;
+
+CRITICAL_SECTION g_stateLock;
+bool g_stateLockInit = false;
+
+// Live runtime targets (driven by INI + Lua bridge)
+struct RuntimeState {
+    float curShoulderX = 0.0f;
+    float curVerticalZ = 0.0f;
+    float curPitchRad = 0.0f;
+    float curFovDeg = 0.0f;
+    bool curFovInit = false;
+    float curZoom = 0.0f;
+    bool curZoomInit = false;
+
+    float targetFovDeltaDeg = 0.0f;
+    bool zoomActive = false;
+    bool moving = false;
+    float bobPhase = 0.0f;
+
+    float lastNativeFovRad = 0.0f;
+    float lastNativeDist = 0.0f;
+    LARGE_INTEGER qpcFreq = {};
+    LARGE_INTEGER lastQpc = {};
+    bool qpcInit = false;
+};
+
+RuntimeState g_rt;
+
+uintptr_t Slide(uint32_t va) {
+    return static_cast<uintptr_t>(va) + g_baseSlide;
+}
+
+bool CheckPrologue(uintptr_t addr, const uint8_t* expected, size_t len) {
+    __try {
+        return std::memcmp(reinterpret_cast<const void*>(addr), expected, len) == 0;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
+
+void GetDirectoryOf(const wchar_t* fullPath, wchar_t* outDir, size_t cap) {
+    wcscpy_s(outDir, cap, fullPath);
+    wchar_t* slash = wcsrchr(outDir, L'\\');
+    if (!slash) slash = wcsrchr(outDir, L'/');
+    if (slash) *slash = L'\0';
+}
+
+bool PatchMaxCameraDistance(float dist) {
+    const float clamped = tc::Sanitize(dist, 15.0f, 120.0f, 50.0f);
+    if (std::fabs(clamped - 50.0f) < 0.01f) return true;
+    auto* ptr = reinterpret_cast<float*>(Slide(kVA_MaxCamDistFloat));
+    __try {
+        float oldVal = *ptr;
+        if (!std::isfinite(oldVal) || oldVal < 1.0f || oldVal > 500.0f) {
+            g_log.Write("max_camera_distance skipped: unexpected value %.3f at 0x%p", oldVal, ptr);
+            return false;
+        }
+        DWORD oldProt = 0;
+        if (!VirtualProtect(ptr, sizeof(float), PAGE_READWRITE, &oldProt)) {
+            g_log.Write("max_camera_distance VirtualProtect failed: %lu", GetLastError());
+            return false;
+        }
+        *ptr = clamped;
+        VirtualProtect(ptr, sizeof(float), oldProt, &oldProt);
+        g_log.Write("max_camera_distance patched: %.2f -> %.2f", oldVal, clamped);
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        g_log.Write("max_camera_distance exception during patch");
+        return false;
+    }
+}
+
+float ComputeFrameDt() {
+    if (!g_rt.qpcInit) {
+        QueryPerformanceFrequency(&g_rt.qpcFreq);
+        QueryPerformanceCounter(&g_rt.lastQpc);
+        g_rt.qpcInit = (g_rt.qpcFreq.QuadPart > 0);
+        return 0.016f;
+    }
+    LARGE_INTEGER now = {};
+    QueryPerformanceCounter(&now);
+    double dt = static_cast<double>(now.QuadPart - g_rt.lastQpc.QuadPart) /
+                static_cast<double>(g_rt.qpcFreq.QuadPart);
+    g_rt.lastQpc = now;
+    return tc::ClampDt(static_cast<float>(dt));
+}
+
+void ApplyCameraEffects(uint32_t camera, float dt) {
+    if (camera == 0 || (camera & 1u) != 0) return;
+
+    __try {
+        const tc::Config cfg = g_cfg;
+        if (!cfg.enabled) return;
+
+        auto* pos = reinterpret_cast<tc::Vec3*>(camera + kCamOff_Pos);
+        auto* fwd = reinterpret_cast<tc::Vec3*>(camera + kCamOff_Forward);
+        auto* right = reinterpret_cast<tc::Vec3*>(camera + kCamOff_Right);
+        auto* up = reinterpret_cast<tc::Vec3*>(camera + kCamOff_Up);
+        auto* fovPtr = reinterpret_cast<float*>(camera + kCamOff_Fov);
+        auto* curDistPtr = reinterpret_cast<float*>(camera + kCamOff_CurrentDist);
+        auto* desDistPtr = reinterpret_cast<float*>(camera + kCamOff_DesiredDist);
+
+        // Sanity-check camera pointers before touching anything
+        const float nativeFovRad = *fovPtr;
+        const float nativeDist = *curDistPtr;
+        if (!std::isfinite(nativeFovRad) || nativeFovRad < 0.2f || nativeFovRad > 3.0f) return;
+        if (!std::isfinite(nativeDist) || nativeDist < 0.0f || nativeDist > 200.0f) return;
+
+        g_rt.lastNativeFovRad = nativeFovRad;
+        g_rt.lastNativeDist = nativeDist;
+
+        // 1. Live FOV + dynamic movement FOV (always safe; UnitXP does not touch FOV)
+        const bool wantFov = cfg.fovOverride || (std::fabs(g_rt.targetFovDeltaDeg) > 0.01f) ||
+                             (!cfg.reducedMotion && g_rt.moving && cfg.moveFovDeg > 0.01f);
+        if (wantFov) {
+            const float baseDeg = cfg.fovOverride ? cfg.baseFovDeg : (nativeFovRad * tc::kRadToDeg);
+            float targetDeg = tc::Sanitize(baseDeg + g_rt.targetFovDeltaDeg, 45.0f, 130.0f, baseDeg);
+            targetDeg = tc::ComputeTargetFovDeg(targetDeg, g_rt.moving ? 1.0f : 0.0f, cfg.moveFovDeg, cfg.reducedMotion);
+            if (!g_rt.curFovInit) {
+                g_rt.curFovDeg = nativeFovRad * tc::kRadToDeg;
+                g_rt.curFovInit = true;
+            }
+            g_rt.curFovDeg = tc::ExpSmooth(g_rt.curFovDeg, targetDeg, cfg.dampFov, dt, cfg.snapEpsilon);
+            *fovPtr = tc::Sanitize(g_rt.curFovDeg * tc::kDegToRad, 0.785f, 2.35f, nativeFovRad);
+        } else {
+            g_rt.curFovInit = false;
+        }
+
+        // 2. Exact / absolute zoom target (UnitXP does not provide a zoom setter)
+        if (g_rt.zoomActive) {
+            const float targetZoom = tc::Sanitize(cfg.zoomTarget, 1.0f, cfg.maxCameraDistance, nativeDist);
+            if (!g_rt.curZoomInit) {
+                g_rt.curZoom = nativeDist;
+                g_rt.curZoomInit = true;
+            }
+            g_rt.curZoom = tc::ExpSmooth(g_rt.curZoom, targetZoom, cfg.dampZoom, dt, cfg.snapEpsilon);
+            *curDistPtr = g_rt.curZoom;
+            *desDistPtr = g_rt.curZoom;
+        } else {
+            g_rt.curZoomInit = false;
+        }
+
+        // 3. First-person guard for positional offsets
+        if (nativeDist < 0.5f) return;
+
+        // 4. Head bobbing (safe additive Z oscillation; suppressed on reduced_motion)
+        float bobZ = 0.0f;
+        if (cfg.bobEnabled && !cfg.reducedMotion && g_rt.moving && cfg.bobAmplitude > 0.0001f) {
+            g_rt.bobPhase += tc::kTwoPi * cfg.bobFrequencyHz * dt;
+            if (g_rt.bobPhase >= tc::kTwoPi) g_rt.bobPhase = std::fmod(g_rt.bobPhase, tc::kTwoPi);
+            bobZ = tc::ComputeBobZ(g_rt.bobPhase, cfg.bobAmplitude, true, false);
+        }
+
+        // 5. ActionCam shoulder/vertical/pitch offsets (skip if respecting UnitXP_SP3.dll)
+        const bool skipOffsets = g_hasUnitXP && cfg.respectUnitXPOffsets;
+        if (!skipOffsets) {
+            g_rt.curShoulderX = tc::ExpSmooth(g_rt.curShoulderX, cfg.shoulderX, cfg.dampOffset, dt, cfg.snapEpsilon);
+            g_rt.curVerticalZ = tc::ExpSmooth(g_rt.curVerticalZ, cfg.verticalZ, cfg.dampOffset, dt, cfg.snapEpsilon);
+            g_rt.curPitchRad = tc::ExpSmoothAngle(g_rt.curPitchRad, cfg.pitchBiasRad, cfg.dampOffset, dt, cfg.snapEpsilon);
+
+            if (std::fabs(g_rt.curShoulderX) > 0.0001f) {
+                pos->x += right->x * g_rt.curShoulderX;
+                pos->y += right->y * g_rt.curShoulderX;
+                pos->z += right->z * g_rt.curShoulderX;
+            }
+            if (std::fabs(g_rt.curVerticalZ) > 0.0001f) {
+                pos->z += g_rt.curVerticalZ;
+            }
+            if (std::fabs(g_rt.curPitchRad) > 0.0001f) {
+                tc::Vec3 newFwd = { fwd->x, fwd->y, fwd->z + g_rt.curPitchRad };
+                newFwd = tc::VecNormalize(newFwd, *fwd);
+                const tc::Vec3 worldUp = { 0.0f, 0.0f, 1.0f };
+                tc::Vec3 newRight = tc::VecNormalize(tc::VecCross(newFwd, worldUp), *right);
+                tc::Vec3 newUp = tc::VecNormalize(tc::VecCross(newRight, newFwd), *up);
+                *fwd = newFwd;
+                *right = newRight;
+                *up = newUp;
+            }
+        }
+
+        if (std::fabs(bobZ) > 0.0001f) {
+            pos->z += bobZ;
+        }
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        // Never crash the game client on transient/invalid camera state.
+    }
+}
+
+int __fastcall Hook_CGCameraUpdate(void* unknown1, uint32_t camera) {
+    // Always call original first so UnitXP_SP3.dll (or other peers) complete normally.
+    const int ret = g_origCameraUpdate ? g_origCameraUpdate(unknown1, camera) : 0;
+    if (g_active && g_stateLockInit) {
+        EnterCriticalSection(&g_stateLock);
+        const float dt = ComputeFrameDt();
+        ApplyCameraEffects(camera, dt);
+        LeaveCriticalSection(&g_stateLock);
+    }
+    return ret;
+}
+
+bool HandleLuaSet(const char* key, void* L, int top) {
+    if (!key || top < 3) return false;
+    const bool hasNum = (p_lua_isnumber(L, 3) != 0);
+    const float num = hasNum ? static_cast<float>(p_lua_tonumber(L, 3)) : 0.0f;
+    const bool bval = hasNum ? (num != 0.0f) : (p_lua_toboolean(L, 3) != 0);
+
+    if (std::strcmp(key, "enabled") == 0) { g_cfg.enabled = bval; return true; }
+    if (std::strcmp(key, "reduced_motion") == 0) { g_cfg.reducedMotion = bval; return true; }
+    if (std::strcmp(key, "fov_override") == 0) { g_cfg.fovOverride = bval; return true; }
+    if (std::strcmp(key, "zoom_active") == 0) { g_rt.zoomActive = bval; return true; }
+    if (std::strcmp(key, "bob_enabled") == 0) { g_cfg.bobEnabled = bval; return true; }
+    if (std::strcmp(key, "moving") == 0) { g_rt.moving = bval; return true; }
+    if (std::strcmp(key, "respect_unitxp_offsets") == 0) { g_cfg.respectUnitXPOffsets = bval; return true; }
+
+    if (!hasNum || !std::isfinite(num)) return false;
+
+    if (std::strcmp(key, "shoulder_x") == 0) { g_cfg.shoulderX = tc::Sanitize(num, -3.0f, 3.0f, g_cfg.shoulderX); return true; }
+    if (std::strcmp(key, "vertical_z") == 0) { g_cfg.verticalZ = tc::Sanitize(num, -1.5f, 3.0f, g_cfg.verticalZ); return true; }
+    if (std::strcmp(key, "pitch_bias_rad") == 0) { g_cfg.pitchBiasRad = tc::Sanitize(num, -0.35f, 0.35f, g_cfg.pitchBiasRad); return true; }
+    if (std::strcmp(key, "base_fov_deg") == 0) { g_cfg.baseFovDeg = tc::Sanitize(num, 45.0f, 130.0f, g_cfg.baseFovDeg); return true; }
+    if (std::strcmp(key, "fov_delta") == 0) { g_rt.targetFovDeltaDeg = tc::Sanitize(num, -25.0f, 25.0f, g_rt.targetFovDeltaDeg); return true; }
+    if (std::strcmp(key, "move_fov_deg") == 0) { g_cfg.moveFovDeg = tc::Sanitize(num, 0.0f, 18.0f, g_cfg.moveFovDeg); return true; }
+    if (std::strcmp(key, "zoom_target") == 0) { g_cfg.zoomTarget = tc::Sanitize(num, 1.0f, g_cfg.maxCameraDistance, g_cfg.zoomTarget); return true; }
+    if (std::strcmp(key, "bob_amplitude") == 0) { g_cfg.bobAmplitude = tc::Sanitize(num, 0.0f, 0.25f, g_cfg.bobAmplitude); return true; }
+    if (std::strcmp(key, "bob_frequency_hz") == 0) { g_cfg.bobFrequencyHz = tc::Sanitize(num, 0.2f, 4.0f, g_cfg.bobFrequencyHz); return true; }
+    if (std::strcmp(key, "damp_offset") == 0) { g_cfg.dampOffset = tc::Sanitize(num, 0.5f, 30.0f, g_cfg.dampOffset); return true; }
+    if (std::strcmp(key, "damp_fov") == 0) { g_cfg.dampFov = tc::Sanitize(num, 0.5f, 30.0f, g_cfg.dampFov); return true; }
+    if (std::strcmp(key, "damp_zoom") == 0) { g_cfg.dampZoom = tc::Sanitize(num, 0.5f, 30.0f, g_cfg.dampZoom); return true; }
+    return false;
+}
+
+void SaveCoreSettingsToIni() {
+    wchar_t buf[64] = {};
+    tc::SaveKeyToIni(g_iniPath, L"General", L"enabled", g_cfg.enabled ? L"true" : L"false");
+    tc::SaveKeyToIni(g_iniPath, L"General", L"reduced_motion", g_cfg.reducedMotion ? L"true" : L"false");
+    tc::SaveKeyToIni(g_iniPath, L"Offsets", L"fov_override", g_cfg.fovOverride ? L"true" : L"false");
+    swprintf_s(buf, L"%.3f", g_cfg.shoulderX);
+    tc::SaveKeyToIni(g_iniPath, L"Offsets", L"shoulder_x", buf);
+    swprintf_s(buf, L"%.3f", g_cfg.verticalZ);
+    tc::SaveKeyToIni(g_iniPath, L"Offsets", L"vertical_z", buf);
+    swprintf_s(buf, L"%.4f", g_cfg.pitchBiasRad);
+    tc::SaveKeyToIni(g_iniPath, L"Offsets", L"pitch_bias_rad", buf);
+    swprintf_s(buf, L"%.2f", g_cfg.baseFovDeg);
+    tc::SaveKeyToIni(g_iniPath, L"Offsets", L"base_fov_deg", buf);
+    swprintf_s(buf, L"%.2f", g_cfg.zoomTarget);
+    tc::SaveKeyToIni(g_iniPath, L"Offsets", L"zoom_target", buf);
+    swprintf_s(buf, L"%.2f", g_cfg.moveFovDeg);
+    tc::SaveKeyToIni(g_iniPath, L"Motion", L"move_fov_deg", buf);
+    tc::SaveKeyToIni(g_iniPath, L"Motion", L"bob_enabled", g_cfg.bobEnabled ? L"true" : L"false");
+    swprintf_s(buf, L"%.3f", g_cfg.bobAmplitude);
+    tc::SaveKeyToIni(g_iniPath, L"Motion", L"bob_amplitude", buf);
+    tc::SaveKeyToIni(g_iniPath, L"Compatibility", L"respect_unitxp_offsets", g_cfg.respectUnitXPOffsets ? L"true" : L"false");
+}
+
+// Chained hook on UnitXP Lua dispatcher (0x00517350).
+// Handles only "tc:*" commands; forwards everything else transparently to original/UnitXP_SP3.dll.
+int __fastcall Hook_LuaDispatch(void* L) {
+    if (g_active && p_lua_gettop && p_lua_tostring) {
+        const int top = p_lua_gettop(L);
+        if (top >= 1) {
+            const char* cmd = p_lua_tostring(L, 1);
+            if (cmd && std::strncmp(cmd, "tc:", 3) == 0) {
+                const char* sub = cmd + 3;
+                EnterCriticalSection(&g_stateLock);
+
+                if (std::strcmp(sub, "version") == 0) {
+                    LeaveCriticalSection(&g_stateLock);
+                    p_lua_pushstring(L, kVersion);
+                    return 1;
+                }
+                if (std::strcmp(sub, "caps") == 0) {
+                    char buf[160] = {};
+                    sprintf_s(buf, "fov=1;zoom=1;actioncam=%d;bob=1;unitxp=%d;respect_unitxp=%d",
+                              (g_hasUnitXP && g_cfg.respectUnitXPOffsets) ? 0 : 1,
+                              g_hasUnitXP ? 1 : 0,
+                              g_cfg.respectUnitXPOffsets ? 1 : 0);
+                    LeaveCriticalSection(&g_stateLock);
+                    p_lua_pushstring(L, buf);
+                    return 1;
+                }
+                if (std::strcmp(sub, "status") == 0) {
+                    char buf[256] = {};
+                    sprintf_s(buf, "dll=%s active=1 enabled=%d unitxp=%d respect=%d fov=%.1f zoom=%.1f sx=%.2f vz=%.2f pitch=%.3f bob=%d",
+                              kVersion, g_cfg.enabled ? 1 : 0, g_hasUnitXP ? 1 : 0,
+                              g_cfg.respectUnitXPOffsets ? 1 : 0,
+                              g_rt.lastNativeFovRad * tc::kRadToDeg,
+                              g_rt.lastNativeDist,
+                              g_cfg.shoulderX, g_cfg.verticalZ, g_cfg.pitchBiasRad,
+                              g_cfg.bobEnabled ? 1 : 0);
+                    LeaveCriticalSection(&g_stateLock);
+                    p_lua_pushstring(L, buf);
+                    return 1;
+                }
+                if (std::strcmp(sub, "set") == 0 && top >= 3) {
+                    const char* key = p_lua_tostring(L, 2);
+                    const bool ok = HandleLuaSet(key, L, top);
+                    LeaveCriticalSection(&g_stateLock);
+                    p_lua_pushboolean(L, ok ? 1 : 0);
+                    return 1;
+                }
+                if (std::strcmp(sub, "get") == 0 && top >= 2) {
+                    const char* key = p_lua_tostring(L, 2);
+                    double val = 0.0;
+                    bool found = true;
+                    if (key) {
+                        if (std::strcmp(key, "shoulder_x") == 0) val = g_cfg.shoulderX;
+                        else if (std::strcmp(key, "vertical_z") == 0) val = g_cfg.verticalZ;
+                        else if (std::strcmp(key, "pitch_bias_rad") == 0) val = g_cfg.pitchBiasRad;
+                        else if (std::strcmp(key, "base_fov_deg") == 0) val = g_cfg.baseFovDeg;
+                        else if (std::strcmp(key, "fov_deg") == 0) val = g_rt.lastNativeFovRad * tc::kRadToDeg;
+                        else if (std::strcmp(key, "move_fov_deg") == 0) val = g_cfg.moveFovDeg;
+                        else if (std::strcmp(key, "zoom_target") == 0) val = g_cfg.zoomTarget;
+                        else if (std::strcmp(key, "zoom_current") == 0) val = g_rt.lastNativeDist;
+                        else if (std::strcmp(key, "bob_amplitude") == 0) val = g_cfg.bobAmplitude;
+                        else if (std::strcmp(key, "enabled") == 0) val = g_cfg.enabled ? 1.0 : 0.0;
+                        else if (std::strcmp(key, "fov_override") == 0) val = g_cfg.fovOverride ? 1.0 : 0.0;
+                        else if (std::strcmp(key, "bob_enabled") == 0) val = g_cfg.bobEnabled ? 1.0 : 0.0;
+                        else if (std::strcmp(key, "reduced_motion") == 0) val = g_cfg.reducedMotion ? 1.0 : 0.0;
+                        else if (std::strcmp(key, "respect_unitxp_offsets") == 0) val = g_cfg.respectUnitXPOffsets ? 1.0 : 0.0;
+                        else found = false;
+                    } else {
+                        found = false;
+                    }
+                    LeaveCriticalSection(&g_stateLock);
+                    if (found) p_lua_pushnumber(L, val); else p_lua_pushnil(L);
+                    return 1;
+                }
+                if (std::strcmp(sub, "swap_shoulder") == 0) {
+                    g_cfg.shoulderX = -g_cfg.shoulderX;
+                    const float sx = g_cfg.shoulderX;
+                    LeaveCriticalSection(&g_stateLock);
+                    p_lua_pushnumber(L, sx);
+                    return 1;
+                }
+                if (std::strcmp(sub, "reset") == 0) {
+                    g_cfg.shoulderX = 0.0f;
+                    g_cfg.verticalZ = 0.0f;
+                    g_cfg.pitchBiasRad = 0.0f;
+                    g_cfg.fovOverride = false;
+                    g_cfg.bobEnabled = false;
+                    g_rt.targetFovDeltaDeg = 0.0f;
+                    g_rt.zoomActive = false;
+                    g_rt.curShoulderX = 0.0f;
+                    g_rt.curVerticalZ = 0.0f;
+                    g_rt.curPitchRad = 0.0f;
+                    g_rt.curFovInit = false;
+                    g_rt.curZoomInit = false;
+                    LeaveCriticalSection(&g_stateLock);
+                    p_lua_pushboolean(L, 1);
+                    return 1;
+                }
+                if (std::strcmp(sub, "save_ini") == 0) {
+                    SaveCoreSettingsToIni();
+                    LeaveCriticalSection(&g_stateLock);
+                    p_lua_pushboolean(L, 1);
+                    return 1;
+                }
+
+                LeaveCriticalSection(&g_stateLock);
+                p_lua_pushnil(L);
+                return 1;
+            }
+        }
+    }
+    return g_origLuaDispatch ? g_origLuaDispatch(L) : 0;
+}
+
+} // namespace
+
+extern "C" __declspec(dllexport) const char* TC_GetVersion() {
+    return kVersion;
+}
+
+extern "C" __declspec(dllexport) int TC_IsActive() {
+    return g_active ? 1 : 0;
+}
+
+// VanillaFixes main-thread initialization hook (runs after all dlls.txt DLLs are mapped).
+// Always returns 0 on recoverable skips so VanillaFixes never aborts WoW.exe.
+extern "C" __declspec(dllexport) DWORD Load() {
+    if (g_loadCalled) return 0;
+    g_loadCalled = true;
+
+    wchar_t exePath[MAX_PATH] = {};
+    if (!GetModuleFileNameW(nullptr, exePath, MAX_PATH)) return 0;
+    GetDirectoryOf(exePath, g_wowDir, MAX_PATH);
+    g_log.Init(g_wowDir);
+    g_log.Write("TortoiseCamera.dll %s Load() starting", kVersion);
+
+    // Resolve TortoiseCamera.ini next to DLL, fallback to WoW.exe dir
+    wchar_t dllPath[MAX_PATH] = {};
+    wchar_t dllDir[MAX_PATH] = {};
+    if (g_self && GetModuleFileNameW(g_self, dllPath, MAX_PATH)) {
+        GetDirectoryOf(dllPath, dllDir, MAX_PATH);
+        swprintf_s(g_iniPath, L"%s\\TortoiseCamera.ini", dllDir);
+    }
+    if (GetFileAttributesW(g_iniPath) == INVALID_FILE_ATTRIBUTES) {
+        swprintf_s(g_iniPath, L"%s\\TortoiseCamera.ini", g_wowDir);
+    }
+
+    if (tc::LoadConfigFromIni(g_iniPath, g_cfg)) {
+        g_log.Write("loaded INI: enabled=%d skipFix=%d reduced=%d sx=%.2f vz=%.2f pitch=%.3f fovOvr=%d baseFov=%.1f moveFov=%.1f bob=%d maxDist=%.1f respectUnitXP=%d",
+                    g_cfg.enabled, g_cfg.cameraSkipFix, g_cfg.reducedMotion,
+                    g_cfg.shoulderX, g_cfg.verticalZ, g_cfg.pitchBiasRad,
+                    g_cfg.fovOverride, g_cfg.baseFovDeg, g_cfg.moveFovDeg,
+                    g_cfg.bobEnabled, g_cfg.maxCameraDistance, g_cfg.respectUnitXPOffsets);
+    } else {
+        g_log.Write("no INI found; using safe defaults");
+    }
+
+    if (!g_cfg.enabled) {
+        g_log.Write("disabled in INI; skipping hooks cleanly");
+        return 0;
+    }
+
+    // SHA-256 fingerprint gate BEFORE touching any byte in WoW.exe
+    std::string sha;
+    if (!tc::ComputeFileSha256Hex(exePath, sha)) {
+        g_log.Write("failed to compute WoW.exe SHA-256; skipping hooks cleanly");
+        return 0;
+    }
+    g_log.Write("WoW.exe SHA-256: %s", sha.c_str());
+    if (_stricmp(sha.c_str(), kAllowedSha256_7272) != 0) {
+        g_log.Write("SHA-256 not in allowlist; skipping all patches/hooks safely");
+        return 0;
+    }
+
+    // ASLR base slide
+    g_baseSlide = reinterpret_cast<uintptr_t>(GetModuleHandleW(nullptr)) - kDefaultImageBase;
+
+    // Peer coexistence detection
+    g_hasUnitXP = (GetModuleHandleA("UnitXP_SP3.dll") != nullptr);
+    g_hasSuperWoW = (GetModuleHandleA("SuperWoWhook.dll") != nullptr);
+    g_hasNampower = (GetModuleHandleA("nampower.dll") != nullptr);
+    g_hasComfyAtmos = (GetModuleHandleA("comfyatmos.dll") != nullptr);
+    g_log.Write("peers: UnitXP_SP3=%d SuperWoW=%d nampower=%d comfyatmos=%d",
+                g_hasUnitXP, g_hasSuperWoW, g_hasNampower, g_hasComfyAtmos);
+
+    // Resolve Lua C API functions
+    p_lua_gettop = reinterpret_cast<FnLuaGetTop>(Slide(kVA_LuaGetTop));
+    p_lua_tostring = reinterpret_cast<FnLuaToString>(Slide(kVA_LuaToString));
+    p_lua_tonumber = reinterpret_cast<FnLuaToNumber>(Slide(kVA_LuaToNumber));
+    p_lua_isnumber = reinterpret_cast<FnLuaIsNumber>(Slide(kVA_LuaIsNumber));
+    p_lua_toboolean = reinterpret_cast<FnLuaToBoolean>(Slide(kVA_LuaToBoolean));
+    p_lua_pushnil = reinterpret_cast<FnLuaPushNil>(Slide(kVA_LuaPushNil));
+    p_lua_pushboolean = reinterpret_cast<FnLuaPushBoolean>(Slide(kVA_LuaPushBoolean));
+    p_lua_pushnumber = reinterpret_cast<FnLuaPushNumber>(Slide(kVA_LuaPushNumber));
+    p_lua_pushstring = reinterpret_cast<FnLuaPushString>(Slide(kVA_LuaPushString));
+
+    // Prologue check before hooking (never blindly overwrite unknown bytes)
+    const uintptr_t camAddr = Slide(kVA_CGCameraUpdate);
+    const uintptr_t luaAddr = Slide(kVA_LuaDispatch);
+    const bool camOk = CheckPrologue(camAddr, kPrologue_CamUpdate, sizeof(kPrologue_CamUpdate));
+    const bool luaOk = CheckPrologue(luaAddr, kPrologue_LuaDispatch, sizeof(kPrologue_LuaDispatch));
+    g_log.Write("prologue check: CGCameraUpdate=%d (0x%08X) LuaDispatch=%d (0x%08X)",
+                camOk, static_cast<unsigned>(camAddr), luaOk, static_cast<unsigned>(luaAddr));
+
+    if (!camOk) {
+        g_log.Write("CGCameraUpdate prologue mismatch (possibly altered by peer); continuing with caution skipped");
+    }
+
+    // Apply max_camera_distance float if changed
+    PatchMaxCameraDistance(g_cfg.maxCameraDistance);
+
+    // Install chained MinHook detours
+    MH_STATUS st = MH_Initialize();
+    if (st != MH_OK && st != MH_ERROR_ALREADY_INITIALIZED) {
+        g_log.Write("MH_Initialize failed: %d", static_cast<int>(st));
+        return 0;
+    }
+    g_minhookReady = true;
+
+    int hooksInstalled = 0;
+    if (camOk) {
+        if (MH_CreateHook(reinterpret_cast<LPVOID>(camAddr), &Hook_CGCameraUpdate,
+                          reinterpret_cast<LPVOID*>(&g_origCameraUpdate)) == MH_OK &&
+            MH_EnableHook(reinterpret_cast<LPVOID>(camAddr)) == MH_OK) {
+            ++hooksInstalled;
+            g_log.Write("hooked CGCameraUpdate at 0x%08X", static_cast<unsigned>(camAddr));
+        } else {
+            g_log.Write("failed to hook CGCameraUpdate");
+        }
+    }
+    if (luaOk) {
+        if (MH_CreateHook(reinterpret_cast<LPVOID>(luaAddr), &Hook_LuaDispatch,
+                          reinterpret_cast<LPVOID*>(&g_origLuaDispatch)) == MH_OK &&
+            MH_EnableHook(reinterpret_cast<LPVOID>(luaAddr)) == MH_OK) {
+            ++hooksInstalled;
+            g_log.Write("hooked LuaDispatch (tc:*) at 0x%08X", static_cast<unsigned>(luaAddr));
+        } else {
+            g_log.Write("failed to hook LuaDispatch");
+        }
+    }
+
+    g_active = (hooksInstalled > 0);
+    g_log.Write("TortoiseCamera.dll %s ready: active=%d hooks=%d", kVersion, g_active, hooksInstalled);
+    return 0;
+}
+
+BOOL APIENTRY DllMain(HMODULE hModule, DWORD reason, LPVOID lpvReserved) {
+    switch (reason) {
+    case DLL_PROCESS_ATTACH: {
+        g_self = hModule;
+        DisableThreadLibraryCalls(hModule);
+        if (!g_stateLockInit) {
+            InitializeCriticalSection(&g_stateLock);
+            g_stateLockInit = true;
+        }
+        // Pin DLL so chained MinHook trampolines can never dangle
+        HMODULE pinned = nullptr;
+        GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_PIN | GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS,
+                           reinterpret_cast<LPCWSTR>(&DllMain), &pinned);
+        break;
+    }
+    case DLL_PROCESS_DETACH: {
+        if (lpvReserved == nullptr) {
+            g_active = false;
+            if (g_minhookReady) {
+                MH_DisableHook(MH_ALL_HOOKS);
+                MH_Uninitialize();
+                g_minhookReady = false;
+            }
+            g_log.Shutdown();
+            if (g_stateLockInit) {
+                DeleteCriticalSection(&g_stateLock);
+                g_stateLockInit = false;
+            }
+        }
+        break;
+    }
+    default:
+        break;
+    }
+    return TRUE;
+}

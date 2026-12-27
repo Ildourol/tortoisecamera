@@ -1,16 +1,14 @@
-# Third-party notices — TortoiseCamera
+# Third-Party Notices
 
-The R1 addon (`addon/TortoiseCamera/`) is original code written clean-room for this project; no third-party code has
-been copied into it. Behaviour was informed only by public observations documented in the workspace audits.
+TortoiseCamera itself is licensed under the MIT License (`LICENSE`).
 
-## Runtime interactions (not bundled)
-- **UnitXP SP3** (optional, user-installed separately): detected read-only via `pcall(UnitXP, ...)` in R1; no UnitXP
-  Lua camera command is called in R1. Not distributed with TortoiseCamera.
-- **SuperWoW / Nampower / VanillaHelpers / ComfyAtmosphere / ClassicAPI**: detected by presence only; not required,
-  not bundled, no code imported.
+## Bundled / Vendored Libraries
 
-## Future use
-If any permissively licensed code is later adapted (e.g. MIT-licensed notes from vanilla-tweaks or DynamicCam),
-add an entry here with repository, pinned commit, file paths and licence text. Do not copy code from repos without
-a licence file (UnitXP konaka/brues/ERitzman, ImmersiveDialogUI, Lux-Shoulder-Cam) or from proprietary repos
-(SuperWoW, CameraReforged).
+### MinHook 1.3.4 (`native/third_party/minhook/`)
+- License: **BSD-2-Clause** (see `native/third_party/minhook/LICENSE.txt`)
+- Copyright (c) 2009-2017 Tsuda Kageyu.
+- Used for chained x86 API detour hooks in `TortoiseCamera.dll`.
+
+## Not Bundled (Runtime Detection / Reference Only)
+- No third-party WoW client DLLs (`UnitXP_SP3.dll`, `SuperWoWhook.dll`, `nampower.dll`, `VanillaHelpers.dll`, `comfyatmos.dll`, `ClassicAPI.dll`, `transmogfix.dll`, `twow-voice-bridge.dll`) are bundled or redistributed.
+- Concepts and UX ideas informed by clean-room research of `vanilla-tweaks` (MIT), `vanillafixes` (MIT), `ConsoleXP` (MIT), `ShoulderCam` (MIT), `DynamicCam` (MIT), `DynamicCam-Classic` (MIT), and behavioral references.

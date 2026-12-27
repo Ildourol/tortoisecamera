@@ -9,5 +9,8 @@
     <Binding name="TORTOISECAMERA_PANEL" runOnUp="false">
       TortoiseCamera_OpenPanel()
     </Binding>
+    <Binding name="TORTOISECAMERA_SWAP" runOnUp="false">
+      TortoiseCamera_SwapShoulder()
+    </Binding>
   </Bindings>
 </Ui>

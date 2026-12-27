@@ -1,7 +1,5 @@
--- TortoiseCamera UI.lua (R1, legacy 1.12.1 / Interface 11200 API only)
--- Simple movable panel: master enable, Classic preset, zoom step / smoothing sliders, notify-only
--- toggles for R1 settings, status text, quick "Restore owned changes" button. No modern widgets,
--- no templates that may not exist on 1.12.1 (uses a basic Frame + FontString text lines and buttons).
+-- TortoiseCamera UI.lua (v0.2.0-r2, legacy 1.12.1 / Interface 11200 API only)
+-- Movable panel + draggable minimap button with custom TortoiseCamera emblem icon.
 
 if type(TortoiseCamera) ~= "table" then TortoiseCamera = {} end
 local TC = TortoiseCamera
@@ -18,7 +16,7 @@ local function MakeLabel(parent, text, x, y, width)
   fs:SetFontObject("GameFontNormal")
   fs:SetPoint("TOPLEFT", parent, "TOPLEFT", x, y)
   fs:SetText(text)
-  fs:SetWidth(width or 360)
+  fs:SetWidth(width or 420)
   fs:SetJustifyH("LEFT")
   return fs
 end
@@ -39,11 +37,30 @@ local function NewButton(parent, text, x, y, width, height, onClick)
   return btn
 end
 
+local function NewSlider(parent, labelText, x, y, minV, maxV, stepV, onChange)
+  MakeLabel(parent, labelText, x, y, 130)
+  local s = CreateFrame("Slider", nil, parent)
+  s:SetWidth(160)
+  s:SetHeight(16)
+  s:SetPoint("TOPLEFT", parent, "TOPLEFT", x + 135, y + 6)
+  s:SetOrientation("HORIZONTAL")
+  s:SetMinMaxValues(minV, maxV)
+  s:SetValueStep(stepV)
+  local valLabel = MakeLabel(parent, "", x + 305, y, 80)
+  s._valLabel = valLabel
+  s:SetScript("OnValueChanged", function()
+    local v = this:GetValue()
+    if not v then return end
+    if onChange then onChange(v) end
+  end)
+  return s
+end
+
 function U:EnsureFrame()
   if U.built and U.frame then return end
   local f = CreateFrame("Frame", "TortoiseCameraPanel", UIParent)
-  f:SetWidth(460)
-  f:SetHeight(420)
+  f:SetWidth(470)
+  f:SetHeight(480)
   f:SetPoint("CENTER", UIParent, "CENTER", 0, 0)
   f:SetMovable(true)
   f:EnableMouse(true)
@@ -52,128 +69,154 @@ function U:EnsureFrame()
   f:SetScript("OnDragStop", function() f:StopMovingOrSizing() end)
   if f.SetBackdrop then
     f:SetBackdrop({ bgFile = "Interface\\Tooltips\\UI-Tooltip-Background", edgeFile = "Interface\\Tooltips\\UI-Tooltip-Border", tile = true, tileSize = 16, edgeSize = 12, insets = { left = 3, right = 3, top = 3, bottom = 3 } })
-    if f.SetBackdropColor then f:SetBackdropColor(0.05, 0.08, 0.06, 0.92) end
-    if f.SetBackdropBorderColor then f:SetBackdropBorderColor(0.3, 0.6, 0.4, 1) end
+    if f.SetBackdropColor then f:SetBackdropColor(0.05, 0.08, 0.06, 0.94) end
+    if f.SetBackdropBorderColor then f:SetBackdropBorderColor(0.3, 0.65, 0.45, 1) end
   end
   f:SetFrameStrata("DIALOG")
   f:SetScript("OnShow", function() U:Refresh() end)
-  -- Escape closes (UISpecialFrames is a plain Lua table or a userdata with tinsert in 1.12.1)
   if UISpecialFrames then
     local ok = pcall(table.insert, UISpecialFrames, "TortoiseCameraPanel")
     if not ok and tinsert then pcall(tinsert, UISpecialFrames, "TortoiseCameraPanel") end
   end
-  local title = f:CreateFontString(nil, "OVERLAY")
-  title:SetFontObject("GameFontNormal")
-  title:SetPoint("TOPLEFT", f, "TOPLEFT", 14, -10)
-  title:SetText("TortoiseCamera " .. TC.VERSION)
-  local close = NewButton(f, "Close", 390, -6, 56, 20, function() f:Hide() end)
 
-  local y = -40
-  U.header = MakeLabel(f, "", 14, y, 430)
-  y = y - 26
-  U.status = MakeLabel(f, "", 14, y, 430)
-  y = y - 44
-  U.enabledBtn = NewButton(f, "Enable / Disable", 14, y, 150, 22, function()
-    if TC.state.enabled then TC:SetEnabled(false) else TC:SetEnabled(true) end
+  MakeLabel(f, "TortoiseCamera " .. TC.VERSION, 14, -10, 340)
+  NewButton(f, "Close", 400, -6, 56, 20, function() f:Hide() end)
+
+  local y = -34
+  U.header = MakeLabel(f, "", 14, y, 440)
+  y = y - 22
+  U.status = MakeLabel(f, "", 14, y, 440)
+  y = y - 58
+
+  U.enabledBtn = NewButton(f, "Enable / Disable", 14, y, 130, 22, function()
+    TC:SetEnabled(not TC.state.enabled)
     U:Refresh()
   end)
-  U.presetBtn = NewButton(f, "Apply Classic (stock)", 176, y, 170, 22, function()
-    TC.Settings:ApplyPreset("classic")
-    TC:SetEnabled(false)
+  U.swapBtn = NewButton(f, "Swap Shoulder", 154, y, 120, 22, function()
+    if TC.Backend then TC.Backend:SwapShoulder() end
     U:Refresh()
   end)
-  U.panicBtn = NewButton(f, "Emergency Disable", 356, y, 100, 22, function()
+  U.panicBtn = NewButton(f, "Emergency Disable", 284, y, 170, 22, function()
     TC:EmergencyDisable()
     U:Refresh()
   end)
+  y = y - 28
+
+  -- Presets row
+  NewButton(f, "Classic", 14, y, 110, 22, function()
+    TC.Settings:ApplyPreset("classic"); U:Refresh()
+  end)
+  NewButton(f, "ActionCam", 132, y, 110, 22, function()
+    TC.Settings:ApplyPreset("actioncam"); TC:SetEnabled(true); U:Refresh()
+  end)
+  NewButton(f, "Comfort", 250, y, 110, 22, function()
+    TC.Settings:ApplyPreset("comfort"); TC:SetEnabled(true); U:Refresh()
+  end)
+  NewButton(f, "Save INI", 368, y, 86, 22, function()
+    if TC.Backend and TC.Backend:SaveIni() then TC:Print("saved TortoiseCamera.ini")
+    else TC:Print("saveini requires TortoiseCamera.dll") end
+  end)
   y = y - 34
 
-  -- Zoom step
-  U.zoomValue = MakeLabel(f, "", 280, y, 160)
-  local zl = MakeLabel(f, "Zoom step", 14, y, 120)
-  U.zoomSlider = CreateFrame("Slider", nil, f)
-  U.zoomSlider:SetWidth(160)
-  U.zoomSlider:SetHeight(16)
-  U.zoomSlider:SetPoint("TOPLEFT", f, "TOPLEFT", 110, y + 6)
-  U.zoomSlider:SetOrientation("HORIZONTAL")
-  U.zoomSlider:SetMinMaxValues(0.25, 5.0)
-  U.zoomSlider:SetValueStep(0.25)
-  U.zoomSlider:SetScript("OnValueChanged", function()
-    local v = this:GetValue()
-    if not v then return end
+  -- Sliders
+  U.fovSlider = NewSlider(f, "Base FOV (deg)", 14, y, 60, 125, 1, function(v)
+    TC.Settings:Set("native.baseFovDeg", v, true)
+    TC.Settings:Set("native.fovOverride", true, true)
+    if TC.Backend then TC.Backend:SetNative("base_fov_deg", v); TC.Backend:SetNative("fov_override", true) end
+    U:Refresh()
+  end)
+  U.fovSlider:SetValue(TC.Settings:Get("native.baseFovDeg"))
+  y = y - 28
+
+  U.sxSlider = NewSlider(f, "Shoulder X (yd)", 14, y, -2.5, 2.5, 0.05, function(v)
+    TC.Settings:Set("native.shoulderX", v, true)
+    if TC.Backend then TC.Backend:SetNative("shoulder_x", v) end
+    U:Refresh()
+  end)
+  U.sxSlider:SetValue(TC.Settings:Get("native.shoulderX"))
+  y = y - 28
+
+  U.vzSlider = NewSlider(f, "Vertical Z (yd)", 14, y, -1.0, 2.0, 0.05, function(v)
+    TC.Settings:Set("native.verticalZ", v, true)
+    if TC.Backend then TC.Backend:SetNative("vertical_z", v) end
+    U:Refresh()
+  end)
+  U.vzSlider:SetValue(TC.Settings:Get("native.verticalZ"))
+  y = y - 28
+
+  U.zoomSlider = NewSlider(f, "Zoom step", 14, y, 0.25, 5.0, 0.25, function(v)
     TC.Settings:Set("zoom.step", v, true)
     U:Refresh()
   end)
   U.zoomSlider:SetValue(TC.Settings:Get("zoom.step"))
-  y = y - 30
+  y = y - 28
 
-  -- Smoothing tau
-  MakeLabel(f, "Zoom smoothing (s)", 14, y, 130)
-  U.tauSlider = CreateFrame("Slider", nil, f)
-  U.tauSlider:SetWidth(160)
-  U.tauSlider:SetHeight(16)
-  U.tauSlider:SetPoint("TOPLEFT", f, "TOPLEFT", 130, y + 6)
-  U.tauSlider:SetOrientation("HORIZONTAL")
-  U.tauSlider:SetMinMaxValues(0.02, 1.0)
-  U.tauSlider:SetValueStep(0.02)
-  U.tauSlider:SetScript("OnValueChanged", function()
-    local v = this:GetValue()
-    if not v then return end
+  U.tauSlider = NewSlider(f, "Zoom smooth (s)", 14, y, 0.02, 1.0, 0.02, function(v)
     TC.Settings:Set("zoom.smoothTauSec", v, true)
     U:Refresh()
   end)
   U.tauSlider:SetValue(TC.Settings:Get("zoom.smoothTauSec"))
   y = y - 30
 
-  -- Reduced motion (policy flag; R1 has no automatic motion)
-  U.reducedBtn = NewButton(f, "Reduced motion: OFF", 14, y, 190, 22, function()
-    local cur = TC.Settings:Get("motion.reducedMotion")
-    TC.Settings:Set("motion.reducedMotion", not cur, true)
+  -- Toggles row 1
+  U.bobBtn = NewButton(f, "Head-Bob: OFF", 14, y, 145, 22, function()
+    local nv = not TC.Settings:Get("native.bobEnabled")
+    TC.Settings:Set("native.bobEnabled", nv, true)
+    if TC.Backend then TC.Backend:SetNative("bob_enabled", nv) end
     U:Refresh()
   end)
-  y = y - 30
+  U.dlgBtn = NewButton(f, "Dialogue Cam: ON", 165, y, 145, 22, function()
+    local nv = not TC.Settings:Get("native.dialogueEnabled")
+    TC.Settings:Set("native.dialogueEnabled", nv, true)
+    U:Refresh()
+  end)
+  U.reducedBtn = NewButton(f, "Reduced Motion: OFF", 316, y, 140, 22, function()
+    local nv = not TC.Settings:Get("motion.reducedMotion")
+    TC.Settings:Set("motion.reducedMotion", nv, true)
+    if TC.Backend then TC.Backend:SetNative("reduced_motion", nv) end
+    U:Refresh()
+  end)
+  y = y - 28
 
-  -- Restore owned changes
-  U.restoreBtn = NewButton(f, "Restore owned camera changes", 14, y, 220, 22, function()
+  -- Toggles row 2
+  U.restoreBtn = NewButton(f, "Restore Camera", 14, y, 145, 22, function()
     TC:RestoreOwned()
     TC:Print("owned camera changes restored.")
     U:Refresh()
   end)
-  y = y - 30
-
-  -- Diagnostics
-  U.traceBtn = NewButton(f, "Toggle trace (diagnostics)", 14, y, 190, 22, function()
+  U.traceBtn = NewButton(f, "Trace: OFF", 165, y, 145, 22, function()
     TC.state.trace = not TC.state.trace
     U:Refresh()
   end)
-  U.diagBtn = NewButton(f, "Print diagnostics to chat", 210, y, 190, 22, function()
+  U.diagBtn = NewButton(f, "Print Diagnostics", 316, y, 140, 22, function()
     TC:PrintDiag()
   end)
   y = y - 34
 
-  -- Capability text
-  U.caps = MakeLabel(f, "", 14, y, 430)
-  y = y - 70
-
-  -- Disabled-with-reason placeholders for R2/R3 features (honest, not clickable)
-  U.unsupported = MakeLabel(f, "", 14, y, 430)
+  U.unsupported = MakeLabel(f, "", 14, y, 440)
 
   U.frame = f
   U.built = true
 end
 
 function U:Refresh()
-  if not U.frame or not U.unsupported or not U.zoomValue or not U.tauSlider then return end
+  if not U.frame or not U.unsupported or not U.zoomSlider or not U.tauSlider then return end
   local enabled = TC.state.enabled and not TC.state.emergencyDisabled
-  U.header:SetText("Enabled: " .. (enabled and "|cff33ff99ON|r" or "OFF") .. "   Preset: classic   Backend: stock (R1)")
-  local lines = TC:StatusLines()
-  U.status:SetText(table.concat(lines, "\n"))
+  local preset = tostring(TC.Settings:Get("preset"))
+  local dllTag = (TC.Backend and TC.Backend.caps.nativeDll) and ("DLL v" .. tostring(TC.Backend.caps.nativeVersion)) or "Stock Lua"
+  U.header:SetText("Enabled: " .. (enabled and "|cff33ff99ON|r" or "OFF") .. "   Preset: " .. preset .. "   Backend: " .. dllTag)
+  U.status:SetText(table.concat(TC:StatusLines(), "\n"))
   U.enabledBtn.label:SetText(enabled and "Disable" or "Enable")
-  U.reducedBtn.label:SetText("Reduced motion: " .. (TC.Settings:Get("motion.reducedMotion") and "ON" or "OFF"))
-  U.zoomValue:SetText(string.format("%.2f", TC.Settings:Get("zoom.step")))
+  U.bobBtn.label:SetText("Head-Bob: " .. (TC.Settings:Get("native.bobEnabled") and "ON" or "OFF"))
+  U.dlgBtn.label:SetText("Dialogue Cam: " .. (TC.Settings:Get("native.dialogueEnabled") and "ON" or "OFF"))
+  U.reducedBtn.label:SetText("Reduced Motion: " .. (TC.Settings:Get("motion.reducedMotion") and "ON" or "OFF"))
   U.traceBtn.label:SetText(TC.state.trace and "Trace: ON" or "Trace: OFF")
-  local caps = "R1 active: stock Lua only. Not available in R1 (planned later): shoulder/vertical/pitch offsets and smoothing toggle (R2, needs UnitXP SP3); dialogue camera and Motion Comfort preset (R3); FOV, collision, native (R4)."
-  U.unsupported:SetText(caps)
+  U.fovSlider._valLabel:SetText(string.format("%.0f°", TC.Settings:Get("native.baseFovDeg")))
+  U.sxSlider._valLabel:SetText(string.format("%.2f", TC.Settings:Get("native.shoulderX")))
+  U.vzSlider._valLabel:SetText(string.format("%.2f", TC.Settings:Get("native.verticalZ")))
+  U.zoomSlider._valLabel:SetText(string.format("%.2f", TC.Settings:Get("zoom.step")))
+  U.tauSlider._valLabel:SetText(string.format("%.2fs", TC.Settings:Get("zoom.smoothTauSec")))
+  U.unsupported:SetText("Tip: /tc fov <60-125>, /tc zoom <1-50|off>, /tc swap, /tc preset actioncam|comfort|classic, /tc saveini.")
 end
 
 function U:UpdateMinimapPosition()
@@ -196,7 +239,6 @@ function U:EnsureMinimapButton()
   if btn.RegisterForClicks then btn:RegisterForClicks("LeftButtonUp", "RightButtonUp") end
   if btn.RegisterForDrag then btn:RegisterForDrag("LeftButton") end
 
-  -- Custom TortoiseCamera emblem (uncompressed 32-bit 64x64 TGA)
   if btn.CreateTexture then
     local bg = btn:CreateTexture(nil, "BACKGROUND")
     if bg then
@@ -218,12 +260,8 @@ function U:EnsureMinimapButton()
   end
 
   local dragging = false
-  btn:SetScript("OnDragStart", function()
-    dragging = true
-  end)
-  btn:SetScript("OnDragStop", function()
-    dragging = false
-  end)
+  btn:SetScript("OnDragStart", function() dragging = true end)
+  btn:SetScript("OnDragStop", function() dragging = false end)
   btn:SetScript("OnUpdate", function()
     if not dragging then return end
     if not GetCursorPosition or not Minimap or not Minimap.GetCenter then return end

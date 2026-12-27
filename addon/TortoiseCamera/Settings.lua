@@ -15,8 +15,8 @@ S.MAX_IMPORT_KEYS = 200
 -- key = { kind = "bool"|"number"|"enum", default = ..., min = ..., max = ..., values = {...} }
 S.SCHEMA = {
   enabled = { kind = "bool", default = false },
-  preset = { kind = "enum", default = "classic", values = { classic = true } },
-  backend = { kind = "enum", default = "auto", values = { auto = true, stock = true } },
+  preset = { kind = "enum", default = "classic", values = { classic = true, actioncam = true, comfort = true } },
+  backend = { kind = "enum", default = "auto", values = { auto = true, stock = true, native = true } },
   ["zoom.step"] = { kind = "number", default = 1.0, min = 0.25, max = 5.0 },
   ["zoom.smoothTauSec"] = { kind = "number", default = 0.12, min = 0.02, max = 1.0 },
   ["motion.transitionMs"] = { kind = "number", default = 250, min = 0, max = 2000, step = 25 },
@@ -27,6 +27,17 @@ S.SCHEMA = {
   ["ui.showPanelOnLogin"] = { kind = "bool", default = false },
   ["ui.showMinimap"] = { kind = "bool", default = true },
   ["ui.minimapAngle"] = { kind = "number", default = 225, min = 0, max = 360 },
+  -- Round 1 native DLL / ActionCam / Dialogue keys
+  ["native.fovOverride"] = { kind = "bool", default = false },
+  ["native.baseFovDeg"] = { kind = "number", default = 100.0, min = 45.0, max = 130.0 },
+  ["native.moveFovDeg"] = { kind = "number", default = 6.0, min = 0.0, max = 18.0 },
+  ["native.shoulderX"] = { kind = "number", default = 0.0, min = -3.0, max = 3.0 },
+  ["native.verticalZ"] = { kind = "number", default = 0.0, min = -1.5, max = 3.0 },
+  ["native.pitchBiasRad"] = { kind = "number", default = 0.0, min = -0.35, max = 0.35 },
+  ["native.bobEnabled"] = { kind = "bool", default = false },
+  ["native.bobAmplitude"] = { kind = "number", default = 0.04, min = 0.0, max = 0.25 },
+  ["native.dialogueEnabled"] = { kind = "bool", default = true },
+  ["native.respectUnitXP"] = { kind = "bool", default = true },
 }
 
 -- Display order for UI
@@ -38,6 +49,10 @@ S.KEY_ORDER = {
   "developer.enabled",
   "ui.scale", "ui.showPanelOnLogin",
   "ui.showMinimap", "ui.minimapAngle",
+  "native.fovOverride", "native.baseFovDeg", "native.moveFovDeg",
+  "native.shoulderX", "native.verticalZ", "native.pitchBiasRad",
+  "native.bobEnabled", "native.bobAmplitude",
+  "native.dialogueEnabled", "native.respectUnitXP",
 }
 
 local function isFinite(v)
@@ -228,9 +243,33 @@ end
 function S:ApplyPreset(name)
   if name == "classic" then
     S:ResetAll()
+    if TC.Backend and TC.Backend.SyncAllFromSettings then TC.Backend:SyncAllFromSettings() end
+    return true
+  elseif name == "actioncam" then
+    S:Set("preset", "actioncam", true)
+    S:Set("motion.reducedMotion", false, true)
+    S:Set("native.shoulderX", 0.85, true)
+    S:Set("native.verticalZ", 0.35, true)
+    S:Set("native.pitchBiasRad", 0.06, true)
+    S:Set("native.moveFovDeg", 6.0, true)
+    S:Set("native.bobEnabled", true, true)
+    S:Set("native.bobAmplitude", 0.04, true)
+    S:Set("native.dialogueEnabled", true, true)
+    if TC.Backend and TC.Backend.SyncAllFromSettings then TC.Backend:SyncAllFromSettings() end
+    return true
+  elseif name == "comfort" then
+    S:Set("preset", "comfort", true)
+    S:Set("motion.reducedMotion", true, true)
+    S:Set("native.shoulderX", 0.40, true)
+    S:Set("native.verticalZ", 0.15, true)
+    S:Set("native.pitchBiasRad", 0.0, true)
+    S:Set("native.moveFovDeg", 0.0, true)
+    S:Set("native.bobEnabled", false, true)
+    S:Set("native.dialogueEnabled", true, true)
+    if TC.Backend and TC.Backend.SyncAllFromSettings then TC.Backend:SyncAllFromSettings() end
     return true
   end
-  return false, "only 'classic' is available in R1"
+  return false, "available presets: classic, actioncam, comfort"
 end
 
 -- Data-only export: compact key=value pairs separated by ';' for non-default values

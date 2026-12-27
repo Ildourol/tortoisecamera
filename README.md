@@ -1,74 +1,71 @@
 # TortoiseCamera
 
-Standalone, capability-gated camera framework for **Turtle WoW 1.18.1 (build 7272)** — a modified Vanilla 1.12.1 client (`Interface: 11200`, Lua 5.0).
+Native, capability-gated camera enhancement (**`TortoiseCamera.dll` + `TortoiseCamera.ini` + Lua addon**) for **Turtle WoW 1.18.1 (build 7272)** — Interface `11200`, Lua 5.0.
+Coexists safely with `VanillaFixes`, `UnitXP_SP3`, `SuperWoW`, `Nampower`, `ComfyAtmosphere`, and existing client mods with instant reset, reduced-motion support, and a draggable minimap button.
 
-> **Status: `v0.1.0-r1` (Pre-release — R1 addon framework only)**
-> No DLL or `.ini` is required or included yet. Native DLL work is planned for **R4**.
-> Static Lua 5.0 checks and offline smoke tests pass, but live client testing on build 7272 is **not yet verified**.
+> **Status: `v0.2.0-r2` (Pre-release — first native DLL + addon build)**
+> `TortoiseCamera.dll` is fingerprint-gated to `WoW.exe` SHA-256 `4cbd65ebf2f3f88dc1e52f76af783639b9dc17dda7314650d0ac3440a6b71ff1`.
+> On an unknown `WoW.exe` hash it logs the hash and skips all hooks cleanly without crashing.
+> Static checks and offline tests pass; live client testing on build 7272 is pending owner confirmation.
 
 ## Download & Install
 
-1. Download **`TortoiseCamera-v0.1.0-r1.zip`** from the [Releases page](https://github.com/Ildourol/tortoisecamera/releases).
-2. Extract `TortoiseCamera/` into your WoW client's `Interface/AddOns/` folder so that:
-   `Interface/AddOns/TortoiseCamera/TortoiseCamera.toc` exists.
-3. Launch the game and enable **TortoiseCamera** on the AddOns screen.
+1. Download **`TortoiseCamera-v0.2.0-r2.zip`** from the [Releases page](https://github.com/Ildourol/tortoisecamera/releases).
+2. Copy **`TortoiseCamera.dll`** and **`TortoiseCamera.ini`** next to `WoW.exe`.
+3. Add `TortoiseCamera.dll` at the **end** of your **`dlls.txt`** (after `UnitXP_SP3.dll` / `SuperWoWhook.dll` / `comfyatmos.dll`).
+4. Extract **`TortoiseCamera/`** into `Interface/AddOns/` so that `Interface/AddOns/TortoiseCamera/TortoiseCamera.toc` exists.
+5. Launch via **`VanillaFixes.exe`** and enable **TortoiseCamera** on the AddOns screen.
 
-No TortoiseCamera DLL is needed. Optional third-party DLLs (such as `UnitXP_SP3.dll`, `SuperWoWhook.dll`, `nampower.dll`, etc.) are **not bundled** — install them from their upstream releases if you use them.
+## Features (Round 1)
+
+- **Native `TortoiseCamera.dll` (x86, MIT, static CRT, MinHook 1.3.4):**
+  - SHA-256 executable fingerprint gate + x86 prologue verification + SEH `__try`/`__except` protection
+  - **Live FOV override** (`45°–130°`) + **dynamic movement FOV** (`+0°..+18°`)
+  - **Exact / absolute zoom target** (`1.0–50.0` yd) with smooth exponential damping + **max camera distance** config
+  - **Live Action Camera:** shoulder horizontal (`-3.0..3.0` yd), vertical (`-1.5..3.0` yd), pitch bias (`-0.35..0.35` rad), subtle **head-bobbing** with `reduced_motion` cutoff
+  - **Chained `tc:*` Lua bridge** (shares `0x00517350` cleanly with `UnitXP_SP3.dll` — forwards all non-`tc:` calls untouched)
+  - **`respect_unitxp_offsets=true` default** in `TortoiseCamera.ini` so it won't fight `UnitXP_SP3.dll` on offsets while still providing live FOV, dynamic movement FOV, head-bob, and exact zoom
+  - Crash-safe rotating log: `Logs\TortoiseCamera.log`
+- **Addon (`v0.2.0-r2`, Lua 5.0):**
+  - **Presets:** `Classic`, `ActionCam`, `Comfort` (reduced motion)
+  - **Situational profiles:** `DEFAULT`, `COMBAT`, `DIALOGUE` (`0.15s` close grace, combat/death/logout restore), `DEAD`
+  - **Draggable minimap button** with custom emblem icon (`Media/Icon.tga`)
+  - **Full UI panel** with FOV, Shoulder X, Vertical Z, Zoom step, Zoom smoothing sliders, Swap Shoulder, Head-Bob, Dialogue Cam, Reduced Motion, and Save to INI buttons
 
 ## Minimap Button
-
-TortoiseCamera adds a draggable minimap button with a custom emblem icon (`Media/Icon.tga`):
 
 | Action | Result |
 |---|---|
 | **Left-click** | Open / close the settings panel |
 | **Right-click** | Toggle TortoiseCamera ON / OFF |
 | **Shift + Right-click** | Emergency disable (restore stock camera) |
-| **Drag** | Reposition around the minimap ring (saved automatically) |
+| **Drag** | Move around the minimap ring (position saved) |
 
 ## Slash Commands
 
 | Command | Action |
 |---|---|
-| `/tc` or `/tc help` | List available commands |
-| `/tc panel` | Open / close the settings panel |
-| `/tc on` / `/tc off` | Master enable / disable (restores owned camera changes) |
-| `/tc disable` (alias `/tc panic`) | Emergency disable and restore stock camera |
-| `/tc reset` | Reset to Classic (stock) defaults |
-| `/tc preset classic` | Apply Classic preset (only preset in R1) |
-| `/tc status` | Show backend and capability detection status |
-| `/tc diag` | Print local diagnostics to chat (no telemetry) |
-| `/tc trace on\|off` | Toggle in-memory trace ring buffer (off by default) |
-| `/tc export` / `/tc import <text>` | Data-only settings export/import (`TC1:` format) |
+| `/tc` or `/tc help` | List commands |
+| `/tc panel` | Open / close settings panel |
+| `/tc on` / `/tc off` | Master enable / disable |
+| `/tc disable` (alias `/tc panic`) | Emergency disable & restore camera |
+| `/tc reset` | Reset to Classic defaults |
+| `/tc preset classic\|actioncam\|comfort` | Apply preset |
+| `/tc swap` | Swap ActionCam shoulder side |
+| `/tc fov <45-130\|off>` | Set live FOV override |
+| `/tc zoom <1-50\|off>` | Set exact zoom target |
+| `/tc saveini` | Save current settings to `TortoiseCamera.ini` |
+| `/tc status` / `/tc diag` | Show DLL & capability diagnostics |
+| `/tc export` / `/tc import <text>` | Data-only settings export/import (`TC1:`) |
 
-Keybindings (**Key Bindings → TortoiseCamera**, unbound by default):
-`TORTOISECAMERA_TOGGLE`, `TORTOISECAMERA_DISABLE`, `TORTOISECAMERA_PANEL`.
+## Build From Source (Win32 x86)
 
-## What R1 Includes
-
-- **Settings schema v1** (`SavedVariables: TortoiseCameraDB`): validation, clamping, finite checks, corrupt-data backup, migration hook, account defaults + per-character overrides, data-only `TC1:` import/export.
-- **Minimap button & custom icon** (`Media/Icon.tga`, uncompressed 32-bit 64×64 TGA) with persisted position (`ui.minimapAngle`, `ui.showMinimap`).
-- **Safety-first controls**: OFF by default, Classic reset, emergency disable, restore-only-owned changes on disable/logout/reload.
-- **Legacy settings panel**: enable/disable, Apply Classic, emergency disable, zoom step (`0.25–5.0`), zoom smoothing (`0.02–1.0 s`), reduced-motion flag, restore owned changes, trace toggle, diagnostics, and capability readout.
-- **Pure-Lua policy engine**: normalized context, priority arbitration with debounce, additive/exclusive blending, frame-rate independent exponential smoothing with `dt` clamping, ownership tokens, manual-input grace window.
-- **Read-only capability detection**: probes stock zoom/yaw APIs plus `UnitXP_SP3`, `SuperWoW`, `Nampower`, `VanillaHelpers`, and `ComfyAtmosphere` via `pcall` (no UnitXP camera writes in R1).
-
-> R1 defaults to **Classic (stock)** behavior and does **not** move the camera automatically yet. Automated offsets and situation profiles begin in **R2**.
-
-## Roadmap
-
-- **R2 (next):** Optional `UnitXP_SP3` adapter (shoulder/vertical/pitch/pin/smooth/follow) + situation profiles for verified events.
-- **R3:** Clean-room dialogue camera, Motion Comfort preset, zone/instance/dungeon/death profiles.
-- **R4:** Native DLL gap analysis & optional prototype (FOV, absolute zoom, collision).
-- **R5–R7:** Advanced action camera features, performance/compatibility hardening, packaging & full release.
-
-## Safety & Support
-
-- No gameplay automation, hidden-unit tracking, collision bypass, network access, or telemetry. Diagnostics stay local.
-- To revert immediately: run `/tc disable` or remove `Interface/AddOns/TortoiseCamera/`. The addon never modifies `WoW.exe`.
-- Found an issue or Lua error? Report your client build, `dlls.txt` load order, addon list, and `/tc status` output on GitHub.
+Requires CMake 3.20+ and MSVC 2022 Build Tools (x86):
+```powershell
+cmake -S native -B build -G "Visual Studio 17 2022" -A Win32
+cmake --build build --config Release
+```
 
 ## License
 
-MIT — see [LICENSE](LICENSE).
-Third-party notes: [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) (no third-party code or DLLs bundled).
+MIT — see [LICENSE](LICENSE). Vendored MinHook 1.3.4 is BSD-2-Clause (`THIRD_PARTY_NOTICES.md`).
