@@ -90,6 +90,9 @@ bool LoadConfigFromIni(const wchar_t* iniPath, Config& cfg) {
     cfg.lockTrackRate = ReadFloat(iniPath, L"SoulsCombat", L"lock_track_rate", cfg.lockTrackRate, 0.5f, 30.0f);
     cfg.lockYawSpeed = ReadFloat(iniPath, L"SoulsCombat", L"lock_yaw_speed", cfg.lockYawSpeed, 0.5f, 8.0f);
     cfg.lockPitchSpeed = ReadFloat(iniPath, L"SoulsCombat", L"lock_pitch_speed", cfg.lockPitchSpeed, 0.5f, 6.0f);
+    cfg.targetLockEnabled = ReadBool(iniPath, L"SoulsCombat", L"target_lock_enabled", cfg.targetLockEnabled);
+    cfg.targetLockStrength = ReadFloat(iniPath, L"SoulsCombat", L"target_lock_strength", cfg.targetLockStrength, 0.05f, 1.0f);
+    cfg.targetLockZBias = ReadFloat(iniPath, L"SoulsCombat", L"target_lock_z_bias", cfg.targetLockZBias, 0.0f, 3.0f);
     cfg.sightlineEnabled = ReadBool(iniPath, L"SoulsCombat", L"sightline_enabled", cfg.sightlineEnabled);
     cfg.sightlineFloorDeg = ReadFloat(iniPath, L"SoulsCombat", L"sightline_floor_deg", cfg.sightlineFloorDeg, -70.0f, -15.0f);
 

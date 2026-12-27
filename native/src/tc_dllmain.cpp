@@ -19,7 +19,7 @@
 
 namespace {
 
-constexpr const char* kVersion = "0.3.0-r3";
+constexpr const char* kVersion = "0.3.1-r4";
 constexpr const char* kAllowedSha256_7272 = "4cbd65ebf2f3f88dc1e52f76af783639b9dc17dda7314650d0ac3440a6b71ff1";
 
 // WoW 1.12.1 / 1.18.1 (build 7272) base VAs (verified against WoW.exe bytes on disk)
@@ -27,6 +27,8 @@ constexpr uint32_t kDefaultImageBase = 0x00400000u;
 constexpr uint32_t kVA_CGCameraUpdate = 0x00511BC0u;
 constexpr uint32_t kVA_LuaDispatch = 0x00517350u;
 constexpr uint32_t kVA_MaxCamDistFloat = 0x008089A4u; // RVA 0x4089A4 (.rdata)
+constexpr uint32_t kVA_UnitGUID = 0x00515970u;
+constexpr uint32_t kVA_GetObjectByGUID = 0x00464870u;
 constexpr uint32_t kVA_LuaGetTop = 0x006F3070u;
 constexpr uint32_t kVA_LuaToString = 0x006F3690u;
 constexpr uint32_t kVA_LuaToNumber = 0x006F3620u;
@@ -62,8 +64,13 @@ using FnLuaPushNil = void(__fastcall*)(void* L);
 using FnLuaPushBoolean = void(__fastcall*)(void* L, int val);
 using FnLuaPushNumber = void(__fastcall*)(void* L, double val);
 using FnLuaPushString = void(__fastcall*)(void* L, const char* s);
+using FnUnitGUID = uint64_t(__fastcall*)(const char* unitID);
+using FnGetObjectByGUID = uint32_t(__fastcall*)(uint64_t guid);
+using FnUnitGetPosition = tc::Vec3* (__thiscall*)(uint32_t self, tc::Vec3* outPos);
 
 // Resolved function pointers
+FnUnitGUID p_UnitGUID = nullptr;
+FnGetObjectByGUID p_GetObjectByGUID = nullptr;
 FnLuaGetTop p_lua_gettop = nullptr;
 FnLuaToString p_lua_tostring = nullptr;
 FnLuaToNumber p_lua_tonumber = nullptr;
@@ -194,6 +201,25 @@ float ComputeFrameDt() {
     return tc::ClampDt(static_cast<float>(dt));
 }
 
+bool TryGetUnitWorldPos(const char* unitId, tc::Vec3& outPos) {
+    if (!p_UnitGUID || !p_GetObjectByGUID) return false;
+    __try {
+        const uint64_t guid = p_UnitGUID(unitId);
+        if (guid == 0) return false;
+        const uint32_t obj = p_GetObjectByGUID(guid);
+        if (obj == 0 || (obj & 1u) != 0) return false;
+        const uint32_t vtbl = *reinterpret_cast<const uint32_t*>(obj);
+        if (vtbl == 0 || (vtbl & 1u) != 0) return false;
+        const uint32_t fnPtr = *reinterpret_cast<const uint32_t*>(vtbl + 0x14u);
+        if (fnPtr == 0 || (fnPtr & 1u) != 0) return false;
+        auto fn = reinterpret_cast<FnUnitGetPosition>(fnPtr);
+        fn(obj, &outPos);
+        return std::isfinite(outPos.x) && std::isfinite(outPos.y) && std::isfinite(outPos.z);
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
+
 void ApplyCameraEffects(uint32_t camera, float dt) {
     if (camera == 0 || (camera & 1u) != 0) return;
 
@@ -320,6 +346,35 @@ void ApplyCameraEffects(uint32_t camera, float dt) {
             pos->z += bobZ;
         }
 
+        // 7b. Live 3D Target Lock (smoothly frames current target with rate-capped yaw/pitch)
+        if (cfg.targetLockEnabled && cfg.targetLockStrength > 0.01f) {
+            tc::Vec3 tgtPos = {};
+            if (TryGetUnitWorldPos("target", tgtPos)) {
+                tgtPos.z += cfg.targetLockZBias;
+                tc::Vec3 toTgt = { tgtPos.x - pos->x, tgtPos.y - pos->y, tgtPos.z - pos->z };
+                const float dist = tc::VecLen(toTgt);
+                if (std::isfinite(dist) && dist >= 1.5f && dist <= 80.0f) {
+                    const tc::Vec3 desired = tc::VecNormalize(toTgt, *fwd);
+                    const float curYaw = std::atan2(fwd->y, fwd->x);
+                    const float curPitch = std::asin(tc::Sanitize(fwd->z, -0.99f, 0.99f, 0.0f));
+                    const float wantYaw = std::atan2(desired.y, desired.x);
+                    const float wantPitch = std::asin(tc::Sanitize(desired.z, -0.95f, 0.95f, 0.0f));
+                    const float rate = cfg.lockTrackRate * tc::Sanitize(cfg.targetLockStrength, 0.05f, 1.0f, 0.65f);
+                    const float nextYaw = tc::RateCappedAngleStep(curYaw, wantYaw, rate, cfg.lockYawSpeed, dt);
+                    const float nextPitch = tc::RateCappedAngleStep(curPitch, wantPitch, rate, cfg.lockPitchSpeed, dt);
+                    const float cp = std::cos(nextPitch);
+                    tc::Vec3 lFwd = tc::VecNormalize({ cp * std::cos(nextYaw), cp * std::sin(nextYaw), std::sin(nextPitch) }, *fwd);
+                    const tc::Vec3 worldUp = { 0.0f, 0.0f, 1.0f };
+                    tc::Vec3 lRight = tc::VecNormalize(tc::VecCross(lFwd, worldUp), *right);
+                    tc::Vec3 lUp = tc::VecNormalize(tc::VecCross(lRight, lFwd), *up);
+                    *fwd = lFwd;
+                    *right = lRight;
+                    *up = lUp;
+                    g_rt.targetDistYd = dist;
+                }
+            }
+        }
+
         // 8. Trauma^2 deterministic multi-sine combat shake (jackke88/wow-souls #1)
         // Applied strictly AFTER pose/tracking so shake never feeds back into smoothing!
         const tc::ShakeOutput sh = g_rt.shake.Step(dt, cfg.shakeDecay, cfg.shakeScale, !cfg.shakeEnabled || cfg.reducedMotion);
@@ -376,6 +431,7 @@ bool HandleLuaSet(const char* key, void* L, int top) {
     if (std::strcmp(key, "split_damping_enabled") == 0) { g_cfg.splitDampingEnabled = bval; return true; }
     if (std::strcmp(key, "boss_rig_enabled") == 0) { g_cfg.bossRigEnabled = bval; return true; }
     if (std::strcmp(key, "lock_cap_enabled") == 0) { g_cfg.lockCapEnabled = bval; return true; }
+    if (std::strcmp(key, "target_lock_enabled") == 0) { g_cfg.targetLockEnabled = bval; return true; }
     if (std::strcmp(key, "sightline_enabled") == 0) { g_cfg.sightlineEnabled = bval; return true; }
 
     if (!hasNum || !std::isfinite(num)) return false;
@@ -404,6 +460,8 @@ bool HandleLuaSet(const char* key, void* L, int top) {
     if (std::strcmp(key, "lock_track_rate") == 0) { g_cfg.lockTrackRate = tc::Sanitize(num, 0.5f, 30.0f, g_cfg.lockTrackRate); return true; }
     if (std::strcmp(key, "lock_yaw_speed") == 0) { g_cfg.lockYawSpeed = tc::Sanitize(num, 0.5f, 8.0f, g_cfg.lockYawSpeed); return true; }
     if (std::strcmp(key, "lock_pitch_speed") == 0) { g_cfg.lockPitchSpeed = tc::Sanitize(num, 0.5f, 6.0f, g_cfg.lockPitchSpeed); return true; }
+    if (std::strcmp(key, "target_lock_strength") == 0) { g_cfg.targetLockStrength = tc::Sanitize(num, 0.05f, 1.0f, g_cfg.targetLockStrength); return true; }
+    if (std::strcmp(key, "target_lock_z_bias") == 0) { g_cfg.targetLockZBias = tc::Sanitize(num, 0.0f, 3.0f, g_cfg.targetLockZBias); return true; }
     if (std::strcmp(key, "sightline_floor_deg") == 0) { g_cfg.sightlineFloorDeg = tc::Sanitize(num, -70.0f, -15.0f, g_cfg.sightlineFloorDeg); return true; }
     return false;
 }
@@ -441,6 +499,11 @@ void SaveCoreSettingsToIni() {
     tc::SaveKeyToIni(g_iniPath, L"SoulsCombat", L"follow_rate_z", buf);
     tc::SaveKeyToIni(g_iniPath, L"SoulsCombat", L"boss_rig_enabled", g_cfg.bossRigEnabled ? L"true" : L"false");
     tc::SaveKeyToIni(g_iniPath, L"SoulsCombat", L"lock_cap_enabled", g_cfg.lockCapEnabled ? L"true" : L"false");
+    tc::SaveKeyToIni(g_iniPath, L"SoulsCombat", L"target_lock_enabled", g_cfg.targetLockEnabled ? L"true" : L"false");
+    swprintf_s(buf, L"%.2f", g_cfg.targetLockStrength);
+    tc::SaveKeyToIni(g_iniPath, L"SoulsCombat", L"target_lock_strength", buf);
+    swprintf_s(buf, L"%.2f", g_cfg.targetLockZBias);
+    tc::SaveKeyToIni(g_iniPath, L"SoulsCombat", L"target_lock_z_bias", buf);
     tc::SaveKeyToIni(g_iniPath, L"SoulsCombat", L"sightline_enabled", g_cfg.sightlineEnabled ? L"true" : L"false");
     swprintf_s(buf, L"%.1f", g_cfg.sightlineFloorDeg);
     tc::SaveKeyToIni(g_iniPath, L"SoulsCombat", L"sightline_floor_deg", buf);
@@ -535,6 +598,13 @@ int __fastcall Hook_LuaDispatch(void* L) {
                     const float sx = g_cfg.shoulderX;
                     LeaveCriticalSection(&g_stateLock);
                     p_lua_pushnumber(L, sx);
+                    return 1;
+                }
+                if (std::strcmp(sub, "toggle_lock") == 0) {
+                    g_cfg.targetLockEnabled = !g_cfg.targetLockEnabled;
+                    const bool st = g_cfg.targetLockEnabled;
+                    LeaveCriticalSection(&g_stateLock);
+                    p_lua_pushboolean(L, st ? 1 : 0);
                     return 1;
                 }
                 if (std::strcmp(sub, "reset") == 0) {
@@ -645,7 +715,9 @@ extern "C" __declspec(dllexport) DWORD Load() {
     g_log.Write("peers: UnitXP_SP3=%d SuperWoW=%d nampower=%d comfyatmos=%d",
                 g_hasUnitXP, g_hasSuperWoW, g_hasNampower, g_hasComfyAtmos);
 
-    // Resolve Lua C API functions
+    // Resolve Lua C API & Unit position functions
+    p_UnitGUID = reinterpret_cast<FnUnitGUID>(Slide(kVA_UnitGUID));
+    p_GetObjectByGUID = reinterpret_cast<FnGetObjectByGUID>(Slide(kVA_GetObjectByGUID));
     p_lua_gettop = reinterpret_cast<FnLuaGetTop>(Slide(kVA_LuaGetTop));
     p_lua_tostring = reinterpret_cast<FnLuaToString>(Slide(kVA_LuaToString));
     p_lua_tonumber = reinterpret_cast<FnLuaToNumber>(Slide(kVA_LuaToNumber));

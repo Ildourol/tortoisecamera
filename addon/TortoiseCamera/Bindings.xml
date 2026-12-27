@@ -12,5 +12,8 @@
     <Binding name="TORTOISECAMERA_SWAP" runOnUp="false">
       TortoiseCamera_SwapShoulder()
     </Binding>
+    <Binding name="TORTOISECAMERA_LOCK" runOnUp="false">
+      TortoiseCamera_ToggleLock()
+    </Binding>
   </Bindings>
 </Ui>

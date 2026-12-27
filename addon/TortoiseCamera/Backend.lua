@@ -147,6 +147,16 @@ function B:TriggerShake(amount)
   return nil
 end
 
+function B:ToggleLock()
+  if not B.caps.nativeDll then return nil end
+  local ok, res = B:NativeCall("tc:toggle_lock")
+  if ok then
+    if TC.Settings then TC.Settings:Set("souls.targetLockEnabled", res and true or false, true) end
+    return res and true or false
+  end
+  return nil
+end
+
 function B:SyncAllFromSettings()
   if not B.caps.nativeDll or not TC.Settings then return end
   local S = TC.Settings
@@ -172,6 +182,9 @@ function B:SyncAllFromSettings()
   B:SetNative("boss_rig_rate", S:Get("souls.bossRigRate"))
   B:SetNative("lock_cap_enabled", S:Get("souls.lockCapEnabled"))
   B:SetNative("lock_track_rate", S:Get("souls.lockTrackRate"))
+  B:SetNative("target_lock_enabled", S:Get("souls.targetLockEnabled"))
+  B:SetNative("target_lock_strength", S:Get("souls.targetLockStrength"))
+  B:SetNative("target_lock_z_bias", S:Get("souls.targetLockZBias"))
   B:SetNative("sightline_enabled", S:Get("souls.sightlineEnabled"))
   B:SetNative("sightline_floor_deg", S:Get("souls.sightlineFloorDeg"))
 end

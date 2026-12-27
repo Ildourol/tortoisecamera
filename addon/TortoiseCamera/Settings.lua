@@ -15,7 +15,7 @@ S.MAX_IMPORT_KEYS = 200
 -- key = { kind = "bool"|"number"|"enum", default = ..., min = ..., max = ..., values = {...} }
 S.SCHEMA = {
   enabled = { kind = "bool", default = false },
-  preset = { kind = "enum", default = "classic", values = { classic = true, actioncam = true, souls = true, comfort = true } },
+  preset = { kind = "enum", default = "classic", values = { classic = true, actioncam = true, souls = true, comfort = true, cinematic = true, dungeon = true, melee = true, ranged = true } },
   backend = { kind = "enum", default = "auto", values = { auto = true, stock = true, native = true } },
   ["zoom.step"] = { kind = "number", default = 1.0, min = 0.25, max = 5.0 },
   ["zoom.smoothTauSec"] = { kind = "number", default = 0.12, min = 0.02, max = 1.0 },
@@ -49,6 +49,9 @@ S.SCHEMA = {
   ["souls.bossRigRate"] = { kind = "number", default = 3.0, min = 0.5, max = 15.0 },
   ["souls.lockCapEnabled"] = { kind = "bool", default = true },
   ["souls.lockTrackRate"] = { kind = "number", default = 10.0, min = 0.5, max = 30.0 },
+  ["souls.targetLockEnabled"] = { kind = "bool", default = false },
+  ["souls.targetLockStrength"] = { kind = "number", default = 0.65, min = 0.05, max = 1.0 },
+  ["souls.targetLockZBias"] = { kind = "number", default = 1.25, min = 0.0, max = 3.0 },
   ["souls.sightlineEnabled"] = { kind = "bool", default = true },
   ["souls.sightlineFloorDeg"] = { kind = "number", default = -55.0, min = -70.0, max = -15.0 },
 }
@@ -70,6 +73,7 @@ S.KEY_ORDER = {
   "souls.splitDamping", "souls.followRateXZ", "souls.followRateZ",
   "souls.bossRigEnabled", "souls.bossRigRate",
   "souls.lockCapEnabled", "souls.lockTrackRate",
+  "souls.targetLockEnabled", "souls.targetLockStrength", "souls.targetLockZBias",
   "souls.sightlineEnabled", "souls.sightlineFloorDeg",
 }
 
@@ -304,10 +308,78 @@ function S:ApplyPreset(name)
     S:Set("native.bobEnabled", false, true)
     S:Set("native.dialogueEnabled", true, true)
     S:Set("souls.shakeEnabled", false, true)
+    S:Set("souls.targetLockEnabled", false, true)
+    if TC.Backend and TC.Backend.SyncAllFromSettings then TC.Backend:SyncAllFromSettings() end
+    return true
+  elseif name == "cinematic" then
+    S:Set("preset", "cinematic", true)
+    S:Set("motion.reducedMotion", false, true)
+    S:Set("native.fovOverride", true, true)
+    S:Set("native.baseFovDeg", 110.0, true)
+    S:Set("native.moveFovDeg", 10.0, true)
+    S:Set("native.shoulderX", 1.15, true)
+    S:Set("native.verticalZ", 0.55, true)
+    S:Set("native.pitchBiasRad", 0.08, true)
+    S:Set("native.bobEnabled", true, true)
+    S:Set("native.bobAmplitude", 0.03, true)
+    S:Set("native.dialogueEnabled", true, true)
+    S:Set("souls.shakeEnabled", true, true)
+    S:Set("souls.shakeScale", 0.40, true)
+    if TC.Backend and TC.Backend.SyncAllFromSettings then TC.Backend:SyncAllFromSettings() end
+    return true
+  elseif name == "dungeon" then
+    S:Set("preset", "dungeon", true)
+    S:Set("motion.reducedMotion", false, true)
+    S:Set("native.fovOverride", true, true)
+    S:Set("native.baseFovDeg", 112.0, true)
+    S:Set("native.moveFovDeg", 2.0, true)
+    S:Set("native.shoulderX", 0.0, true)
+    S:Set("native.verticalZ", 0.90, true)
+    S:Set("native.pitchBiasRad", -0.04, true)
+    S:Set("native.bobEnabled", false, true)
+    S:Set("souls.shakeEnabled", true, true)
+    S:Set("souls.shakeScale", 0.25, true)
+    S:Set("souls.bossRigEnabled", true, true)
+    S:Set("souls.splitDamping", true, true)
+    S:Set("souls.targetLockEnabled", false, true)
+    if TC.Backend and TC.Backend.SyncAllFromSettings then TC.Backend:SyncAllFromSettings() end
+    return true
+  elseif name == "melee" then
+    S:Set("preset", "melee", true)
+    S:Set("motion.reducedMotion", false, true)
+    S:Set("native.fovOverride", true, true)
+    S:Set("native.baseFovDeg", 102.0, true)
+    S:Set("native.moveFovDeg", 6.0, true)
+    S:Set("native.shoulderX", 0.75, true)
+    S:Set("native.verticalZ", 0.25, true)
+    S:Set("native.pitchBiasRad", 0.04, true)
+    S:Set("native.bobEnabled", true, true)
+    S:Set("native.bobAmplitude", 0.04, true)
+    S:Set("souls.shakeEnabled", true, true)
+    S:Set("souls.shakeScale", 0.90, true)
+    S:Set("souls.bossRigEnabled", true, true)
+    S:Set("souls.sightlineEnabled", true, true)
+    S:Set("souls.sightlineFloorDeg", -60.0, true)
+    if TC.Backend and TC.Backend.SyncAllFromSettings then TC.Backend:SyncAllFromSettings() end
+    return true
+  elseif name == "ranged" then
+    S:Set("preset", "ranged", true)
+    S:Set("motion.reducedMotion", false, true)
+    S:Set("native.fovOverride", true, true)
+    S:Set("native.baseFovDeg", 108.0, true)
+    S:Set("native.moveFovDeg", 4.0, true)
+    S:Set("native.shoulderX", 0.50, true)
+    S:Set("native.verticalZ", 0.50, true)
+    S:Set("native.pitchBiasRad", 0.03, true)
+    S:Set("native.bobEnabled", false, true)
+    S:Set("souls.shakeEnabled", true, true)
+    S:Set("souls.shakeScale", 0.35, true)
+    S:Set("souls.bossRigEnabled", true, true)
+    S:Set("souls.lockCapEnabled", true, true)
     if TC.Backend and TC.Backend.SyncAllFromSettings then TC.Backend:SyncAllFromSettings() end
     return true
   end
-  return false, "available presets: classic, actioncam, souls, comfort"
+  return false, "available presets: classic, actioncam, souls, comfort, cinematic, dungeon, melee, ranged"
 end
 
 -- Data-only export: compact key=value pairs separated by ';' for non-default values

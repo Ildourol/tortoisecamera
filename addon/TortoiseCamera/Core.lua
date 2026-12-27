@@ -4,7 +4,7 @@
 if type(TortoiseCamera) ~= "table" then TortoiseCamera = {} end
 local TC = TortoiseCamera
 
-TC.VERSION = "0.3.0-r3"
+TC.VERSION = "0.3.1-r4"
 TC.ADDON = "TortoiseCamera"
 TC.SCHEMA_VERSION = 1
 
@@ -311,6 +311,12 @@ function TC:HandleCommand(msg)
     else TC:Print("swap requires TortoiseCamera.dll") end
     return
   end
+  if cmd == "lock" then
+    local st = TC.Backend and TC.Backend:ToggleLock()
+    if st ~= nil then TC:Print("target lock: " .. (st and "|cff33ff99ON|r" or "OFF"))
+    else TC:Print("target lock requires TortoiseCamera.dll") end
+    return
+  end
   if cmd == "fov" then
     if rest == "off" then
       TC.Settings:Set("native.fovOverride", false, true)
@@ -414,6 +420,7 @@ BINDING_NAME_TORTOISECAMERA_TOGGLE = "Toggle TortoiseCamera on/off"
 BINDING_NAME_TORTOISECAMERA_DISABLE = "Emergency disable (restore stock camera)"
 BINDING_NAME_TORTOISECAMERA_PANEL = "Open settings panel"
 BINDING_NAME_TORTOISECAMERA_SWAP = "Swap ActionCam shoulder side"
+BINDING_NAME_TORTOISECAMERA_LOCK = "Toggle 3D target lock"
 
 function TortoiseCamera_Toggle()
   if TC.state.enabled then TC:SetEnabled(false) else TC:SetEnabled(true) end
@@ -429,4 +436,11 @@ end
 
 function TortoiseCamera_SwapShoulder()
   if TC.Backend then TC.Backend:SwapShoulder() end
+end
+
+function TortoiseCamera_ToggleLock()
+  if TC.Backend then
+    local st = TC.Backend:ToggleLock()
+    if st ~= nil then TC:Print("target lock: " .. (st and "|cff33ff99ON|r" or "OFF")) end
+  end
 end

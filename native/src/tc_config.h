@@ -47,6 +47,9 @@ struct Config {
     float lockTrackRate = 10.0f;     // [0.5, 30.0] 1/s
     float lockYawSpeed = 3.1416f;    // [0.5, 8.0] rad/s
     float lockPitchSpeed = 1.5708f;  // [0.5, 6.0] rad/s
+    bool targetLockEnabled = false;  // Live 3D soft/hard target framing lock
+    float targetLockStrength = 0.65f;// [0.05, 1.0]
+    float targetLockZBias = 1.25f;   // [0.0, 3.0] yd (chest/head aim height)
     bool sightlineEnabled = true;    // 5. Anti-occlusion sightline pitch solver
     float sightlineFloorDeg = -55.0f;// [-70.0, -15.0] deg
 
