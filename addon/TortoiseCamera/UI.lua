@@ -380,8 +380,14 @@ function U:EnsureFrame()
     if TC.Backend then TC.Backend:ToggleLock() end; U:Refresh()
   end)
 
-  MakeLabel(t1, "Tip: Right-click minimap icon to toggle ON/OFF | /tc lock toggles 3D Target Lock.", 14, -304, 340, "GameFontNormalSmall")
-  NewButton(t1, "Reset This Page", 362, -310, 128, 22, function() U:ResetPage(1) end)
+  MakeLabel(t1, "Tip: Right-click minimap icon to toggle ON/OFF | Shift+Right-click = Emergency Disable.", 14, -304, 338, "GameFontNormalSmall")
+  NewButton(t1, "Master Reset", 362, -310, 128, 22, function()
+    TC:ResetAll()
+    if TC.Backend and TC.Backend.ResetNative then TC.Backend:ResetNative() end
+    if TC.Backend and TC.Backend.SaveIni then TC.Backend:SaveIni() end
+    TC:Print("master reset complete (addon + DLL + INI restored to Classic).")
+    U:Refresh()
+  end)
 
   -- =======================================================================
   -- TAB 2: FOV & Zoom (all sliders!)
