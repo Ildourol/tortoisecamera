@@ -1,6 +1,10 @@
--- TortoiseCamera UI.lua (v0.3.0-r3, legacy 1.12.1 / Interface 11200 API only)
--- Full 5-tab control panel exposing EVERY TortoiseCamera.dll + Souls Combat feature,
--- plus draggable minimap button with custom emblem icon.
+-- TortoiseCamera UI.lua (v0.3.1, legacy WoW 1.12.1 / Interface 11200, Lua 5.0)
+-- Authentic Blizzard Classic UI layout matching standard 1.12.1 addons:
+--   - UI-DialogBox border + header ribbon + UIPanelCloseButton
+--   - Real clickable UIPanelButtonTemplate buttons (with backdrop fallback)
+--   - Real draggable OptionsSliderTemplate sliders with visible knob, rail, min/max & live value
+--   - 5 tabs: Presets | FOV & Zoom | ActionCam | Souls Combat | Diagnostics
+--   - Draggable minimap button with custom emblem icon (Media/Icon.tga)
 
 if type(TortoiseCamera) ~= "table" then TortoiseCamera = {} end
 local TC = TortoiseCamera
@@ -14,45 +18,145 @@ U.activeTab = 1
 U.tabs = {}
 U.tabButtons = {}
 U.controls = {}
+U._sliderSeq = 0
 
-local function MakeLabel(parent, text, x, y, width)
+local function GetGlobal(name)
+  if getglobal then return getglobal(name) end
+  return nil
+end
+
+local function SetSliderText(slider, labelText, minV, maxV)
+  local sName = slider.GetName and slider:GetName()
+  if sName then
+    local lo = GetGlobal(sName .. "Low")
+    local hi = GetGlobal(sName .. "High")
+    local tx = GetGlobal(sName .. "Text")
+    if lo and lo.SetText then lo:SetText(tostring(minV)) end
+    if hi and hi.SetText then hi:SetText(tostring(maxV)) end
+    if tx and tx.SetText then tx:SetText(labelText) end
+  end
+end
+
+local function MakeLabel(parent, text, x, y, width, fontObj)
   local fs = parent:CreateFontString(nil, "OVERLAY")
-  fs:SetFontObject("GameFontNormal")
+  fs:SetFontObject(fontObj or "GameFontNormal")
   fs:SetPoint("TOPLEFT", parent, "TOPLEFT", x, y)
   fs:SetText(text)
-  fs:SetWidth(width or 420)
+  fs:SetWidth(width or 440)
   fs:SetJustifyH("LEFT")
   return fs
 end
 
-local function NewButton(parent, text, x, y, width, height, onClick)
-  local btn = CreateFrame("Button", nil, parent)
-  btn:SetWidth(width or 120)
-  btn:SetHeight(height or 20)
-  btn:SetPoint("TOPLEFT", parent, "TOPLEFT", x, y)
+local function MakeSectionTitle(parent, text, x, y, width)
+  local fs = MakeLabel(parent, "|cffffd200" .. text .. "|r", x, y, width or 440, "GameFontNormal")
+  return fs
+end
+
+local function StyleButtonFallback(btn, text)
+  if btn.SetBackdrop then
+    btn:SetBackdrop({
+      bgFile = "Interface\\Tooltips\\UI-Tooltip-Background",
+      edgeFile = "Interface\\Tooltips\\UI-Tooltip-Border",
+      tile = true, tileSize = 16, edgeSize = 12,
+      insets = { left = 3, right = 3, top = 3, bottom = 3 },
+    })
+    if btn.SetBackdropColor then btn:SetBackdropColor(0.22, 0.08, 0.08, 0.92) end
+    if btn.SetBackdropBorderColor then btn:SetBackdropBorderColor(0.75, 0.62, 0.25, 1) end
+  end
   local label = btn:CreateFontString(nil, "OVERLAY")
   label:SetFontObject("GameFontNormalSmall")
   label:SetPoint("CENTER", btn, "CENTER", 0, 0)
   label:SetText(text)
   btn.label = label
+end
+
+-- Real clickable WoW Classic button (UIPanelButtonTemplate with safe fallback)
+local function NewButton(parent, text, x, y, width, height, onClick)
+  local btn = nil
+  local ok, created = pcall(CreateFrame, "Button", nil, parent, "UIPanelButtonTemplate")
+  if ok and created then
+    btn = created
+    if btn.SetText then btn:SetText(text) end
+    -- Expose unified label setter so callers can use btn:SetLabelText / btn.label
+    btn._isTemplate = true
+  else
+    btn = CreateFrame("Button", nil, parent)
+    StyleButtonFallback(btn, text)
+  end
+  btn:SetWidth(width or 120)
+  btn:SetHeight(height or 22)
+  btn:SetPoint("TOPLEFT", parent, "TOPLEFT", x, y)
   btn:SetScript("OnClick", function()
     if onClick then onClick() end
   end)
   return btn
 end
 
-local function NewSlider(parent, labelText, x, y, minV, maxV, stepV, onChange)
-  MakeLabel(parent, labelText, x, y, 145)
-  local s = CreateFrame("Slider", nil, parent)
-  s:SetWidth(175)
-  s:SetHeight(16)
-  s:SetPoint("TOPLEFT", parent, "TOPLEFT", x + 150, y + 6)
+local function SetBtnText(btn, text)
+  if not btn then return end
+  if btn._isTemplate and btn.SetText then
+    btn:SetText(text)
+  elseif btn.label and btn.label.SetText then
+    btn.label:SetText(text)
+  elseif btn.SetText then
+    btn:SetText(text)
+  end
+end
+
+local function SetToggleText(btn, label, isOn)
+  if isOn then
+    SetBtnText(btn, "|cff33ff99ON|r  " .. label)
+  else
+    SetBtnText(btn, "|cff999999OFF|r  " .. label)
+  end
+end
+
+-- Real draggable WoW Classic slider (OptionsSliderTemplate with unique name & fallback)
+local function NewSlider(parent, labelText, x, y, width, minV, maxV, stepV, onChange)
+  U._sliderSeq = U._sliderSeq + 1
+  local name = "TortoiseCameraSlider" .. tostring(U._sliderSeq)
+  local s = nil
+  local ok, created = pcall(CreateFrame, "Slider", name, parent, "OptionsSliderTemplate")
+  if ok and created then
+    s = created
+    s._isTemplate = true
+  else
+    s = CreateFrame("Slider", name, parent)
+    if s.SetBackdrop then
+      s:SetBackdrop({
+        bgFile = "Interface\\Buttons\\UI-SliderBar-Background",
+        edgeFile = "Interface\\Buttons\\UI-SliderBar-Border",
+        tile = true, tileSize = 8, edgeSize = 8,
+        insets = { left = 3, right = 3, top = 6, bottom = 6 },
+      })
+    end
+  end
+  s:SetWidth(width or 190)
+  s:SetHeight(17)
+  s:SetPoint("TOPLEFT", parent, "TOPLEFT", x, y)
   s:SetOrientation("HORIZONTAL")
   s:SetMinMaxValues(minV, maxV)
   s:SetValueStep(stepV)
-  local valLabel = MakeLabel(parent, "", x + 335, y, 80)
+  SetSliderText(s, labelText, minV, maxV)
+
+  -- Live value label positioned cleanly to the right of the slider rail
+  local valLabel = parent:CreateFontString(nil, "OVERLAY")
+  valLabel:SetFontObject("GameFontHighlightSmall")
+  valLabel:SetPoint("LEFT", s, "RIGHT", 8, 0)
+  valLabel:SetWidth(75)
+  valLabel:SetJustifyH("LEFT")
   s._valLabel = valLabel
+
+  -- Fallback title label when OptionsSliderTemplate wasn't used
+  if not s._isTemplate then
+    local tl = MakeLabel(parent, labelText, x, y + 14, width or 190, "GameFontNormalSmall")
+    s._titleLabel = tl
+  end
+
+  s._baseLabel = labelText
+  s._suppress = false
   s:SetScript("OnValueChanged", function()
+    if this._suppress then return end
     local v = this:GetValue()
     if not v then return end
     if onChange then onChange(v) end
@@ -60,11 +164,28 @@ local function NewSlider(parent, labelText, x, y, minV, maxV, stepV, onChange)
   return s
 end
 
+local function SetSliderQuiet(slider, value)
+  if not slider then return end
+  slider._suppress = true
+  slider:SetValue(value)
+  slider._suppress = false
+end
+
 local function NewTabPage(parent)
   local p = CreateFrame("Frame", nil, parent)
-  p:SetPoint("TOPLEFT", parent, "TOPLEFT", 12, -88)
-  p:SetWidth(476)
-  p:SetHeight(350)
+  p:SetPoint("TOPLEFT", parent, "TOPLEFT", 18, -96)
+  p:SetWidth(504)
+  p:SetHeight(346)
+  if p.SetBackdrop then
+    p:SetBackdrop({
+      bgFile = "Interface\\Tooltips\\UI-Tooltip-Background",
+      edgeFile = "Interface\\Tooltips\\UI-Tooltip-Border",
+      tile = true, tileSize = 16, edgeSize = 12,
+      insets = { left = 4, right = 4, top = 4, bottom = 4 },
+    })
+    if p.SetBackdropColor then p:SetBackdropColor(0.03, 0.04, 0.04, 0.72) end
+    if p.SetBackdropBorderColor then p:SetBackdropBorderColor(0.45, 0.42, 0.30, 0.9) end
+  end
   p:Hide()
   return p
 end
@@ -75,9 +196,12 @@ function U:SelectTab(idx)
   for i = 1, table.getn(U.tabs) do
     if i == idx then U.tabs[i]:Show() else U.tabs[i]:Hide() end
     local tb = U.tabButtons[i]
-    if tb and tb.label then
-      if i == idx then tb.label:SetText("|cff33ff99[" .. tb._title .. "]|r")
-      else tb.label:SetText(tb._title) end
+    if tb then
+      if i == idx then
+        SetBtnText(tb, "|cff33ff99" .. tb._title .. "|r")
+      else
+        SetBtnText(tb, tb._title)
+      end
     end
   end
   U:Refresh()
@@ -85,9 +209,10 @@ end
 
 function U:EnsureFrame()
   if U.built and U.frame then return end
+
   local f = CreateFrame("Frame", "TortoiseCameraPanel", UIParent)
-  f:SetWidth(500)
-  f:SetHeight(460)
+  f:SetWidth(540)
+  f:SetHeight(466)
   f:SetPoint("CENTER", UIParent, "CENTER", 0, 0)
   f:SetMovable(true)
   f:EnableMouse(true)
@@ -95,27 +220,54 @@ function U:EnsureFrame()
   f:SetScript("OnDragStart", function() f:StartMoving() end)
   f:SetScript("OnDragStop", function() f:StopMovingOrSizing() end)
   if f.SetBackdrop then
-    f:SetBackdrop({ bgFile = "Interface\\Tooltips\\UI-Tooltip-Background", edgeFile = "Interface\\Tooltips\\UI-Tooltip-Border", tile = true, tileSize = 16, edgeSize = 12, insets = { left = 3, right = 3, top = 3, bottom = 3 } })
-    if f.SetBackdropColor then f:SetBackdropColor(0.05, 0.08, 0.06, 0.95) end
-    if f.SetBackdropBorderColor then f:SetBackdropBorderColor(0.3, 0.65, 0.45, 1) end
+    f:SetBackdrop({
+      bgFile = "Interface\\DialogFrame\\UI-DialogBox-Background",
+      edgeFile = "Interface\\DialogFrame\\UI-DialogBox-Border",
+      tile = true, tileSize = 32, edgeSize = 32,
+      insets = { left = 11, right = 12, top = 12, bottom = 11 },
+    })
+    if f.SetBackdropColor then f:SetBackdropColor(0.04, 0.06, 0.05, 0.96) end
   end
   f:SetFrameStrata("DIALOG")
   f:SetScript("OnShow", function() U:Refresh() end)
+
   if UISpecialFrames then
     local ok = pcall(table.insert, UISpecialFrames, "TortoiseCameraPanel")
     if not ok and tinsert then pcall(tinsert, UISpecialFrames, "TortoiseCameraPanel") end
   end
 
-  MakeLabel(f, "TortoiseCamera " .. TC.VERSION .. "  (DLL + Souls Combat)", 14, -10, 410)
-  NewButton(f, "Close", 430, -6, 56, 20, function() f:Hide() end)
-  U.header = MakeLabel(f, "", 14, -30, 470)
+  -- Classic Blizzard header ribbon
+  if f.CreateTexture then
+    local hdr = f:CreateTexture(nil, "ARTWORK")
+    if hdr then
+      hdr:SetTexture("Interface\\DialogFrame\\UI-DialogBox-Header")
+      hdr:SetWidth(300)
+      hdr:SetHeight(64)
+      hdr:SetPoint("TOP", f, "TOP", 0, 12)
+    end
+  end
+  local title = f:CreateFontString(nil, "OVERLAY")
+  title:SetFontObject("GameFontNormal")
+  title:SetPoint("TOP", f, "TOP", 0, -3)
+  title:SetText("TortoiseCamera " .. TC.VERSION)
 
-  -- Tab bar (5 tabs)
+  -- Authentic red X close button
+  local closeOk, closeBtn = pcall(CreateFrame, "Button", nil, f, "UIPanelCloseButton")
+  if closeOk and closeBtn then
+    closeBtn:SetPoint("TOPRIGHT", f, "TOPRIGHT", -6, -6)
+    closeBtn:SetScript("OnClick", function() f:Hide() end)
+  else
+    NewButton(f, "X", 500, -14, 24, 22, function() f:Hide() end)
+  end
+
+  U.header = MakeLabel(f, "", 20, -38, 500, "GameFontHighlightSmall")
+
+  -- 5 clean horizontal tab buttons
   local tabNames = { "Presets", "FOV & Zoom", "ActionCam", "Souls Combat", "Diagnostics" }
   local i
   for i = 1, table.getn(tabNames) do
     local idx = i
-    local tb = NewButton(f, tabNames[i], 14 + (i - 1) * 94, -56, 90, 22, function() U:SelectTab(idx) end)
+    local tb = NewButton(f, tabNames[i], 18 + (i - 1) * 101, -64, 98, 24, function() U:SelectTab(idx) end)
     tb._title = tabNames[i]
     U.tabButtons[i] = tb
   end
@@ -127,78 +279,85 @@ function U:EnsureFrame()
   -- =======================================================================
   local t1 = NewTabPage(f)
   U.tabs[1] = t1
-  C.status = MakeLabel(t1, "", 6, -4, 460)
-  C.enabledBtn = NewButton(t1, "Enable / Disable", 6, -86, 145, 24, function()
+  MakeSectionTitle(t1, "Live Status", 14, -12, 470)
+  C.status = MakeLabel(t1, "", 14, -32, 470, "GameFontHighlightSmall")
+
+  MakeSectionTitle(t1, "Master Controls", 14, -108, 470)
+  C.enabledBtn = NewButton(t1, "Enable", 14, -128, 152, 26, function()
     TC:SetEnabled(not TC.state.enabled); U:Refresh()
   end)
-  NewButton(t1, "Swap Shoulder", 160, -86, 145, 24, function()
+  NewButton(t1, "Swap Shoulder", 174, -128, 152, 26, function()
     if TC.Backend then TC.Backend:SwapShoulder() end; U:Refresh()
   end)
-  NewButton(t1, "Emergency Disable", 314, -86, 150, 24, function()
+  NewButton(t1, "Emergency Disable", 334, -128, 152, 26, function()
     TC:EmergencyDisable(); U:Refresh()
   end)
 
-  MakeLabel(t1, "One-click Presets:", 6, -126, 200)
-  NewButton(t1, "Classic (Stock)", 6, -150, 110, 24, function()
+  MakeSectionTitle(t1, "One-Click Presets", 14, -170, 470)
+  NewButton(t1, "Classic (Stock)", 14, -190, 112, 26, function()
     TC.Settings:ApplyPreset("classic"); U:Refresh()
   end)
-  NewButton(t1, "ActionCam", 122, -150, 110, 24, function()
+  NewButton(t1, "ActionCam", 132, -190, 112, 26, function()
     TC.Settings:ApplyPreset("actioncam"); TC:SetEnabled(true); U:Refresh()
   end)
-  NewButton(t1, "Souls Combat", 238, -150, 115, 24, function()
+  NewButton(t1, "Souls Combat", 250, -190, 116, 26, function()
     TC.Settings:ApplyPreset("souls"); TC:SetEnabled(true); U:Refresh()
   end)
-  NewButton(t1, "Comfort", 359, -150, 105, 24, function()
+  NewButton(t1, "Comfort", 372, -190, 114, 26, function()
     TC.Settings:ApplyPreset("comfort"); TC:SetEnabled(true); U:Refresh()
   end)
 
-  NewButton(t1, "Save Settings to INI", 6, -196, 180, 24, function()
+  MakeSectionTitle(t1, "Quick Actions", 14, -234, 470)
+  NewButton(t1, "Save to INI", 14, -254, 152, 26, function()
     if TC.Backend and TC.Backend:SaveIni() then TC:Print("saved TortoiseCamera.ini")
     else TC:Print("saveini requires TortoiseCamera.dll") end
   end)
-  NewButton(t1, "Restore Camera", 196, -196, 130, 24, function()
+  NewButton(t1, "Restore Camera", 174, -254, 152, 26, function()
     TC:RestoreOwned(); TC:Print("camera restored."); U:Refresh()
   end)
-  NewButton(t1, "Test Hit Shake", 336, -196, 128, 24, function()
+  NewButton(t1, "Test Hit Shake", 334, -254, 152, 26, function()
     if TC.Backend then TC.Backend:TriggerShake(0.75) end
   end)
 
-  MakeLabel(t1, "All 5 wow-souls combat features + FOV + exact zoom + ActionCam + dialogue camera are live when TortoiseCamera.dll is loaded.", 6, -244, 460)
+  MakeLabel(t1, "Tip: Right-click the minimap button to toggle ON/OFF, or Shift+Right-click for Emergency Disable.", 14, -304, 470, "GameFontNormalSmall")
 
   -- =======================================================================
-  -- TAB 2: FOV & Zoom
+  -- TAB 2: FOV & Zoom (all sliders!)
   -- =======================================================================
   local t2 = NewTabPage(f)
   U.tabs[2] = t2
-  C.fovOvrBtn = NewButton(t2, "FOV Override: OFF", 6, -8, 175, 22, function()
+  MakeSectionTitle(t2, "Field of View (Native DLL)", 14, -12, 470)
+  C.fovOvrBtn = NewButton(t2, "FOV Override", 14, -34, 180, 24, function()
     local nv = not TC.Settings:Get("native.fovOverride")
     TC.Settings:Set("native.fovOverride", nv, true)
     if TC.Backend then TC.Backend:SetNative("fov_override", nv) end
     U:Refresh()
   end)
-  C.fovSlider = NewSlider(t2, "Base FOV (deg)", 6, -46, 45, 130, 1, function(v)
+  C.fovSlider = NewSlider(t2, "Base FOV (deg)", 14, -84, 360, 45, 130, 1, function(v)
     TC.Settings:Set("native.baseFovDeg", v, true)
     TC.Settings:Set("native.fovOverride", true, true)
     if TC.Backend then TC.Backend:SetNative("base_fov_deg", v); TC.Backend:SetNative("fov_override", true) end
     U:Refresh()
   end)
-  C.moveFovSlider = NewSlider(t2, "Move FOV Boost (deg)", 6, -82, 0, 18, 0.5, function(v)
+  C.moveFovSlider = NewSlider(t2, "Movement FOV Boost (deg)", 14, -134, 360, 0, 18, 0.5, function(v)
     TC.Settings:Set("native.moveFovDeg", v, true)
     if TC.Backend then TC.Backend:SetNative("move_fov_deg", v) end
     U:Refresh()
   end)
-  C.exactZoomSlider = NewSlider(t2, "Exact Zoom Target", 6, -124, 1, 50, 0.5, function(v)
+
+  MakeSectionTitle(t2, "Exact & Smooth Zoom", 14, -172, 470)
+  C.exactZoomSlider = NewSlider(t2, "Exact Zoom Target (yd)", 14, -206, 260, 1, 50, 0.5, function(v)
     if TC.Backend then TC.Backend:Apply("exactZoom", v) end
     U:Refresh()
   end)
-  NewButton(t2, "Release Exact Zoom", 6, -156, 175, 22, function()
+  NewButton(t2, "Release Zoom", 362, -202, 124, 24, function()
     if TC.Backend then TC.Backend:SetNative("zoom_active", false) end
     TC:Print("exact zoom released.")
   end)
-  C.zoomSlider = NewSlider(t2, "Zoom Step", 6, -198, 0.25, 5.0, 0.25, function(v)
+  C.zoomSlider = NewSlider(t2, "Zoom Step", 14, -258, 260, 0.25, 5.0, 0.25, function(v)
     TC.Settings:Set("zoom.step", v, true); U:Refresh()
   end)
-  C.tauSlider = NewSlider(t2, "Zoom Smooth (s)", 6, -234, 0.02, 1.0, 0.02, function(v)
+  C.tauSlider = NewSlider(t2, "Zoom Smoothing (s)", 14, -306, 260, 0.02, 1.0, 0.02, function(v)
     TC.Settings:Set("zoom.smoothTauSec", v, true); U:Refresh()
   end)
 
@@ -207,111 +366,133 @@ function U:EnsureFrame()
   -- =======================================================================
   local t3 = NewTabPage(f)
   U.tabs[3] = t3
-  C.sxSlider = NewSlider(t3, "Shoulder X (yd)", 6, -14, -3.0, 3.0, 0.05, function(v)
+  MakeSectionTitle(t3, "Over-the-Shoulder Framing", 14, -12, 470)
+  C.sxSlider = NewSlider(t3, "Shoulder Horizontal X (yd)", 14, -50, 360, -3.0, 3.0, 0.05, function(v)
     TC.Settings:Set("native.shoulderX", v, true)
     if TC.Backend then TC.Backend:SetNative("shoulder_x", v) end
     U:Refresh()
   end)
-  C.vzSlider = NewSlider(t3, "Vertical Z (yd)", 6, -50, -1.5, 3.0, 0.05, function(v)
+  C.vzSlider = NewSlider(t3, "Vertical Offset Z (yd)", 14, -98, 360, -1.5, 3.0, 0.05, function(v)
     TC.Settings:Set("native.verticalZ", v, true)
     if TC.Backend then TC.Backend:SetNative("vertical_z", v) end
     U:Refresh()
   end)
-  C.pitchSlider = NewSlider(t3, "Pitch Bias (rad)", 6, -86, -0.35, 0.35, 0.01, function(v)
+  C.pitchSlider = NewSlider(t3, "Pitch Bias (rad)", 14, -146, 360, -0.35, 0.35, 0.01, function(v)
     TC.Settings:Set("native.pitchBiasRad", v, true)
     if TC.Backend then TC.Backend:SetNative("pitch_bias_rad", v) end
     U:Refresh()
   end)
-  C.bobAmpSlider = NewSlider(t3, "Head-Bob Amp (yd)", 6, -122, 0.0, 0.25, 0.01, function(v)
+  C.bobAmpSlider = NewSlider(t3, "Head-Bob Amplitude (yd)", 14, -194, 360, 0.0, 0.25, 0.01, function(v)
     TC.Settings:Set("native.bobAmplitude", v, true)
     if TC.Backend then TC.Backend:SetNative("bob_amplitude", v) end
     U:Refresh()
   end)
-  C.bobBtn = NewButton(t3, "Head-Bob: OFF", 6, -164, 150, 22, function()
+
+  MakeSectionTitle(t3, "Modes & Compatibility", 14, -230, 470)
+  C.bobBtn = NewButton(t3, "Head-Bob", 14, -252, 152, 24, function()
     local nv = not TC.Settings:Get("native.bobEnabled")
     TC.Settings:Set("native.bobEnabled", nv, true)
     if TC.Backend then TC.Backend:SetNative("bob_enabled", nv) end
     U:Refresh()
   end)
-  C.dlgBtn = NewButton(t3, "Dialogue Cam: ON", 162, -164, 150, 22, function()
+  C.dlgBtn = NewButton(t3, "Dialogue Cam", 174, -252, 152, 24, function()
     TC.Settings:Set("native.dialogueEnabled", not TC.Settings:Get("native.dialogueEnabled"), true)
     U:Refresh()
   end)
-  C.reducedBtn = NewButton(t3, "Reduced Motion: OFF", 318, -164, 148, 22, function()
+  C.reducedBtn = NewButton(t3, "Reduced Motion", 334, -252, 152, 24, function()
     local nv = not TC.Settings:Get("motion.reducedMotion")
     TC.Settings:Set("motion.reducedMotion", nv, true)
     if TC.Backend then TC.Backend:SetNative("reduced_motion", nv) end
     U:Refresh()
   end)
-  C.unitxpBtn = NewButton(t3, "Respect UnitXP Offsets: ON", 6, -198, 225, 22, function()
+  C.unitxpBtn = NewButton(t3, "Respect UnitXP Offsets", 14, -286, 232, 24, function()
     local nv = not TC.Settings:Get("native.respectUnitXP")
     TC.Settings:Set("native.respectUnitXP", nv, true)
     if TC.Backend then TC.Backend:SetNative("respect_unitxp_offsets", nv) end
     U:Refresh()
   end)
-  MakeLabel(t3, "Tip: Disable 'Respect UnitXP Offsets' if you want TortoiseCamera.dll (instead of UnitXP_SP3.dll) to drive Shoulder X, Vertical Z, and Pitch.", 6, -236, 460)
+  NewButton(t3, "Swap Shoulder", 254, -286, 120, 24, function()
+    if TC.Backend then TC.Backend:SwapShoulder() end; U:Refresh()
+  end)
+  NewButton(t3, "Zero Offsets", 382, -286, 104, 24, function()
+    TC.Settings:Set("native.shoulderX", 0, true)
+    TC.Settings:Set("native.verticalZ", 0, true)
+    TC.Settings:Set("native.pitchBiasRad", 0, true)
+    if TC.Backend then
+      TC.Backend:SetNative("shoulder_x", 0)
+      TC.Backend:SetNative("vertical_z", 0)
+      TC.Backend:SetNative("pitch_bias_rad", 0)
+    end
+    U:Refresh()
+  end)
 
   -- =======================================================================
-  -- TAB 4: Souls Combat (ALL 5 jackke88/wow-souls features)
+  -- TAB 4: Souls Combat (ALL 5 jackke88/wow-souls features!)
   -- =======================================================================
   local t4 = NewTabPage(f)
   U.tabs[4] = t4
-  C.shakeBtn = NewButton(t4, "1. Hit-Shake: ON", 6, -8, 155, 22, function()
+  C.shakeBtn = NewButton(t4, "1. Hit-Shake", 14, -14, 154, 22, function()
     local nv = not TC.Settings:Get("souls.shakeEnabled")
     TC.Settings:Set("souls.shakeEnabled", nv, true)
     if TC.Backend then TC.Backend:SetNative("shake_enabled", nv) end
     U:Refresh()
   end)
-  NewButton(t4, "Test Hit Shake", 170, -8, 120, 22, function()
-    if TC.Backend then TC.Backend:TriggerShake(0.8) end
-  end)
-  C.shakeScaleSlider = NewSlider(t4, "Shake Scale", 6, -40, 0.0, 1.0, 0.05, function(v)
-    TC.Settings:Set("souls.shakeScale", v, true)
-    if TC.Backend then TC.Backend:SetNative("shake_scale", v) end
-    U:Refresh()
-  end)
-  C.shakeDecaySlider = NewSlider(t4, "Shake Decay (/s)", 6, -70, 0.5, 6.0, 0.25, function(v)
-    TC.Settings:Set("souls.shakeDecay", v, true)
-    if TC.Backend then TC.Backend:SetNative("shake_decay", v) end
-    U:Refresh()
-  end)
-
-  C.splitBtn = NewButton(t4, "2. Split XZ/Y Damp: ON", 6, -104, 185, 22, function()
+  C.splitBtn = NewButton(t4, "2. Split Damp", 174, -14, 154, 22, function()
     local nv = not TC.Settings:Get("souls.splitDamping")
     TC.Settings:Set("souls.splitDamping", nv, true)
     if TC.Backend then TC.Backend:SetNative("split_damping_enabled", nv) end
     U:Refresh()
   end)
-  C.xzRateSlider = NewSlider(t4, "Follow XZ Rate", 6, -136, 5.0, 50.0, 1.0, function(v)
-    TC.Settings:Set("souls.followRateXZ", v, true)
-    if TC.Backend then TC.Backend:SetNative("follow_rate_xz", v) end
-    U:Refresh()
-  end)
-  C.zRateSlider = NewSlider(t4, "Follow Z Rate", 6, -166, 2.0, 30.0, 1.0, function(v)
-    TC.Settings:Set("souls.followRateZ", v, true)
-    if TC.Backend then TC.Backend:SetNative("follow_rate_z", v) end
-    U:Refresh()
+  NewButton(t4, "Test Hit Shake", 334, -14, 152, 22, function()
+    if TC.Backend then TC.Backend:TriggerShake(0.8) end
   end)
 
-  C.bossRigBtn = NewButton(t4, "3. Boss Rig Ladder: ON", 6, -200, 185, 22, function()
+  C.bossRigBtn = NewButton(t4, "3. Boss Rig", 14, -40, 154, 22, function()
     local nv = not TC.Settings:Get("souls.bossRigEnabled")
     TC.Settings:Set("souls.bossRigEnabled", nv, true)
     if TC.Backend then TC.Backend:SetNative("boss_rig_enabled", nv) end
     U:Refresh()
   end)
-  C.lockCapBtn = NewButton(t4, "4. Lock-On Rate Cap: ON", 198, -200, 190, 22, function()
+  C.lockCapBtn = NewButton(t4, "4. Lock Cap", 174, -40, 154, 22, function()
     local nv = not TC.Settings:Get("souls.lockCapEnabled")
     TC.Settings:Set("souls.lockCapEnabled", nv, true)
     if TC.Backend then TC.Backend:SetNative("lock_cap_enabled", nv) end
     U:Refresh()
   end)
-  C.sightBtn = NewButton(t4, "5. Sightline Pitch: ON", 6, -230, 185, 22, function()
+  C.sightBtn = NewButton(t4, "5. Sightline", 334, -40, 152, 22, function()
     local nv = not TC.Settings:Get("souls.sightlineEnabled")
     TC.Settings:Set("souls.sightlineEnabled", nv, true)
     if TC.Backend then TC.Backend:SetNative("sightline_enabled", nv) end
     U:Refresh()
   end)
-  C.sightSlider = NewSlider(t4, "Sightline Floor (deg)", 6, -264, -70, -15, 1, function(v)
+
+  -- Sliders for all 5 Souls Combat features
+  C.shakeScaleSlider = NewSlider(t4, "Shake Scale", 14, -90, 360, 0.0, 1.0, 0.05, function(v)
+    TC.Settings:Set("souls.shakeScale", v, true)
+    if TC.Backend then TC.Backend:SetNative("shake_scale", v) end
+    U:Refresh()
+  end)
+  C.shakeDecaySlider = NewSlider(t4, "Shake Decay (/s)", 14, -134, 360, 0.5, 6.0, 0.25, function(v)
+    TC.Settings:Set("souls.shakeDecay", v, true)
+    if TC.Backend then TC.Backend:SetNative("shake_decay", v) end
+    U:Refresh()
+  end)
+  C.xzRateSlider = NewSlider(t4, "Follow XZ Rate (/s)", 14, -178, 360, 5.0, 50.0, 1.0, function(v)
+    TC.Settings:Set("souls.followRateXZ", v, true)
+    if TC.Backend then TC.Backend:SetNative("follow_rate_xz", v) end
+    U:Refresh()
+  end)
+  C.zRateSlider = NewSlider(t4, "Follow Z Rate (/s)", 14, -222, 360, 2.0, 30.0, 1.0, function(v)
+    TC.Settings:Set("souls.followRateZ", v, true)
+    if TC.Backend then TC.Backend:SetNative("follow_rate_z", v) end
+    U:Refresh()
+  end)
+  C.lockRateSlider = NewSlider(t4, "Lock-On Track Rate", 14, -266, 360, 2.0, 20.0, 1.0, function(v)
+    TC.Settings:Set("souls.lockTrackRate", v, true)
+    if TC.Backend then TC.Backend:SetNative("lock_track_rate", v) end
+    U:Refresh()
+  end)
+  C.sightSlider = NewSlider(t4, "Sightline Floor (deg)", 14, -310, 360, -70, -15, 1, function(v)
     TC.Settings:Set("souls.sightlineFloorDeg", v, true)
     if TC.Backend then TC.Backend:SetNative("sightline_floor_deg", v) end
     U:Refresh()
@@ -322,31 +503,17 @@ function U:EnsureFrame()
   -- =======================================================================
   local t5 = NewTabPage(f)
   U.tabs[5] = t5
-  C.diagText = MakeLabel(t5, "", 6, -6, 460)
-  C.traceBtn = NewButton(t5, "Trace: OFF", 6, -150, 140, 22, function()
+  MakeSectionTitle(t5, "DLL, Peers & Capabilities", 14, -12, 470)
+  C.diagText = MakeLabel(t5, "", 14, -34, 470, "GameFontHighlightSmall")
+  C.traceBtn = NewButton(t5, "Trace", 14, -154, 152, 26, function()
     TC.state.trace = not TC.state.trace; U:Refresh()
   end)
-  NewButton(t5, "Print Diagnostics", 156, -150, 150, 22, function() TC:PrintDiag() end)
-  NewButton(t5, "Reset All (Classic)", 316, -150, 148, 22, function()
+  NewButton(t5, "Print Diagnostics", 174, -154, 152, 26, function() TC:PrintDiag() end)
+  NewButton(t5, "Reset All (Classic)", 334, -154, 152, 26, function()
     TC:ResetAll(); U:Refresh()
   end)
-  MakeLabel(t5, "Slash commands: /tc fov <45-130|off>  /tc zoom <1-50|off>  /tc swap  /tc shake [0.1-1]  /tc preset classic|actioncam|souls|comfort  /tc saveini", 6, -196, 460)
-
-  -- Seed initial slider values safely
-  C.fovSlider:SetValue(TC.Settings:Get("native.baseFovDeg"))
-  C.moveFovSlider:SetValue(TC.Settings:Get("native.moveFovDeg"))
-  C.exactZoomSlider:SetValue(12)
-  C.zoomSlider:SetValue(TC.Settings:Get("zoom.step"))
-  C.tauSlider:SetValue(TC.Settings:Get("zoom.smoothTauSec"))
-  C.sxSlider:SetValue(TC.Settings:Get("native.shoulderX"))
-  C.vzSlider:SetValue(TC.Settings:Get("native.verticalZ"))
-  C.pitchSlider:SetValue(TC.Settings:Get("native.pitchBiasRad"))
-  C.bobAmpSlider:SetValue(TC.Settings:Get("native.bobAmplitude"))
-  C.shakeScaleSlider:SetValue(TC.Settings:Get("souls.shakeScale"))
-  C.shakeDecaySlider:SetValue(TC.Settings:Get("souls.shakeDecay"))
-  C.xzRateSlider:SetValue(TC.Settings:Get("souls.followRateXZ"))
-  C.zRateSlider:SetValue(TC.Settings:Get("souls.followRateZ"))
-  C.sightSlider:SetValue(TC.Settings:Get("souls.sightlineFloorDeg"))
+  MakeSectionTitle(t5, "Slash Commands", 14, -200, 470)
+  MakeLabel(t5, "/tc fov <45-130|off>   /tc zoom <1-50|off>   /tc swap\n/tc shake [0.1-1.0]    /tc preset classic|actioncam|souls|comfort\n/tc saveini   /tc status   /tc diag   /tc reset", 14, -222, 470, "GameFontHighlightSmall")
 
   U.frame = f
   U.built = true
@@ -358,38 +525,56 @@ function U:Refresh()
   local C = U.controls
   local S = TC.Settings
   local enabled = TC.state.enabled and not TC.state.emergencyDisabled
-  local dllTag = (TC.Backend and TC.Backend.caps.nativeDll) and ("DLL v" .. tostring(TC.Backend.caps.nativeVersion)) or "Stock Lua"
-  U.header:SetText("Enabled: " .. (enabled and "|cff33ff99ON|r" or "OFF") .. "   Preset: " .. tostring(S:Get("preset")) .. "   Backend: " .. dllTag)
+  local dllTag = (TC.Backend and TC.Backend.caps.nativeDll) and ("|cff33ff99DLL v" .. tostring(TC.Backend.caps.nativeVersion) .. "|r") or "|cffffaa33Stock Lua|r"
+  U.header:SetText("Status: " .. (enabled and "|cff33ff99ON|r" or "|cff999999OFF|r") .. "   Preset: |cffffd200" .. tostring(S:Get("preset")) .. "|r   Backend: " .. dllTag)
   local statusTxt = table.concat(TC:StatusLines(), "\n")
   C.status:SetText(statusTxt)
   C.diagText:SetText(statusTxt)
 
-  C.enabledBtn.label:SetText(enabled and "Disable" or "Enable")
-  C.fovOvrBtn.label:SetText("FOV Override: " .. (S:Get("native.fovOverride") and "ON" or "OFF"))
-  C.bobBtn.label:SetText("Head-Bob: " .. (S:Get("native.bobEnabled") and "ON" or "OFF"))
-  C.dlgBtn.label:SetText("Dialogue Cam: " .. (S:Get("native.dialogueEnabled") and "ON" or "OFF"))
-  C.reducedBtn.label:SetText("Reduced Motion: " .. (S:Get("motion.reducedMotion") and "ON" or "OFF"))
-  C.unitxpBtn.label:SetText("Respect UnitXP Offsets: " .. (S:Get("native.respectUnitXP") and "ON" or "OFF"))
-  C.shakeBtn.label:SetText("1. Hit-Shake: " .. (S:Get("souls.shakeEnabled") and "ON" or "OFF"))
-  C.splitBtn.label:SetText("2. Split XZ/Y Damp: " .. (S:Get("souls.splitDamping") and "ON" or "OFF"))
-  C.bossRigBtn.label:SetText("3. Boss Rig Ladder: " .. (S:Get("souls.bossRigEnabled") and "ON" or "OFF"))
-  C.lockCapBtn.label:SetText("4. Lock-On Rate Cap: " .. (S:Get("souls.lockCapEnabled") and "ON" or "OFF"))
-  C.sightBtn.label:SetText("5. Sightline Pitch: " .. (S:Get("souls.sightlineEnabled") and "ON" or "OFF"))
-  C.traceBtn.label:SetText(TC.state.trace and "Trace: ON" or "Trace: OFF")
+  SetBtnText(C.enabledBtn, enabled and "Disable Addon" or "Enable Addon")
+  SetToggleText(C.fovOvrBtn, "FOV Override", S:Get("native.fovOverride"))
+  SetToggleText(C.bobBtn, "Head-Bob", S:Get("native.bobEnabled"))
+  SetToggleText(C.dlgBtn, "Dialogue Cam", S:Get("native.dialogueEnabled"))
+  SetToggleText(C.reducedBtn, "Reduced Motion", S:Get("motion.reducedMotion"))
+  SetToggleText(C.unitxpBtn, "Respect UnitXP", S:Get("native.respectUnitXP"))
+  SetToggleText(C.shakeBtn, "1. Hit-Shake", S:Get("souls.shakeEnabled"))
+  SetToggleText(C.splitBtn, "2. Split Damp", S:Get("souls.splitDamping"))
+  SetToggleText(C.bossRigBtn, "3. Boss Rig", S:Get("souls.bossRigEnabled"))
+  SetToggleText(C.lockCapBtn, "4. Lock Cap", S:Get("souls.lockCapEnabled"))
+  SetToggleText(C.sightBtn, "5. Sightline", S:Get("souls.sightlineEnabled"))
+  SetToggleText(C.traceBtn, "Trace", TC.state.trace)
 
+  -- Sync slider positions quietly (prevents feedback loop into OnValueChanged)
+  SetSliderQuiet(C.fovSlider, S:Get("native.baseFovDeg"))
+  SetSliderQuiet(C.moveFovSlider, S:Get("native.moveFovDeg"))
+  SetSliderQuiet(C.zoomSlider, S:Get("zoom.step"))
+  SetSliderQuiet(C.tauSlider, S:Get("zoom.smoothTauSec"))
+  SetSliderQuiet(C.sxSlider, S:Get("native.shoulderX"))
+  SetSliderQuiet(C.vzSlider, S:Get("native.verticalZ"))
+  SetSliderQuiet(C.pitchSlider, S:Get("native.pitchBiasRad"))
+  SetSliderQuiet(C.bobAmpSlider, S:Get("native.bobAmplitude"))
+  SetSliderQuiet(C.shakeScaleSlider, S:Get("souls.shakeScale"))
+  SetSliderQuiet(C.shakeDecaySlider, S:Get("souls.shakeDecay"))
+  SetSliderQuiet(C.xzRateSlider, S:Get("souls.followRateXZ"))
+  SetSliderQuiet(C.zRateSlider, S:Get("souls.followRateZ"))
+  SetSliderQuiet(C.lockRateSlider, S:Get("souls.lockTrackRate"))
+  SetSliderQuiet(C.sightSlider, S:Get("souls.sightlineFloorDeg"))
+
+  -- Crisp live value readouts
   C.fovSlider._valLabel:SetText(string.format("%.0f deg", S:Get("native.baseFovDeg")))
   C.moveFovSlider._valLabel:SetText(string.format("+%.1f deg", S:Get("native.moveFovDeg")))
   C.exactZoomSlider._valLabel:SetText(string.format("%.1f yd", C.exactZoomSlider:GetValue() or 12))
   C.zoomSlider._valLabel:SetText(string.format("%.2f", S:Get("zoom.step")))
   C.tauSlider._valLabel:SetText(string.format("%.2fs", S:Get("zoom.smoothTauSec")))
-  C.sxSlider._valLabel:SetText(string.format("%.2f", S:Get("native.shoulderX")))
-  C.vzSlider._valLabel:SetText(string.format("%.2f", S:Get("native.verticalZ")))
-  C.pitchSlider._valLabel:SetText(string.format("%.2f", S:Get("native.pitchBiasRad")))
-  C.bobAmpSlider._valLabel:SetText(string.format("%.2f", S:Get("native.bobAmplitude")))
+  C.sxSlider._valLabel:SetText(string.format("%.2f yd", S:Get("native.shoulderX")))
+  C.vzSlider._valLabel:SetText(string.format("%.2f yd", S:Get("native.verticalZ")))
+  C.pitchSlider._valLabel:SetText(string.format("%.2f rad", S:Get("native.pitchBiasRad")))
+  C.bobAmpSlider._valLabel:SetText(string.format("%.2f yd", S:Get("native.bobAmplitude")))
   C.shakeScaleSlider._valLabel:SetText(string.format("%.2f", S:Get("souls.shakeScale")))
-  C.shakeDecaySlider._valLabel:SetText(string.format("%.2f", S:Get("souls.shakeDecay")))
-  C.xzRateSlider._valLabel:SetText(string.format("%.0f", S:Get("souls.followRateXZ")))
-  C.zRateSlider._valLabel:SetText(string.format("%.0f", S:Get("souls.followRateZ")))
+  C.shakeDecaySlider._valLabel:SetText(string.format("%.2f/s", S:Get("souls.shakeDecay")))
+  C.xzRateSlider._valLabel:SetText(string.format("%.0f/s", S:Get("souls.followRateXZ")))
+  C.zRateSlider._valLabel:SetText(string.format("%.0f/s", S:Get("souls.followRateZ")))
+  C.lockRateSlider._valLabel:SetText(string.format("%.0f/s", S:Get("souls.lockTrackRate")))
   C.sightSlider._valLabel:SetText(string.format("%.0f deg", S:Get("souls.sightlineFloorDeg")))
 end
 
