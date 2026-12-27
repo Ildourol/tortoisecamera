@@ -187,6 +187,15 @@ function B:SyncAllFromSettings()
   B:SetNative("target_lock_z_bias", S:Get("souls.targetLockZBias"))
   B:SetNative("sightline_enabled", S:Get("souls.sightlineEnabled"))
   B:SetNative("sightline_floor_deg", S:Get("souls.sightlineFloorDeg"))
+  -- Turning & Motion-Blur-Feel
+  B:SetNative("vertical_only_damping", S:Get("turn.verticalOnlyDamp"))
+  B:SetNative("turn_smooth_enabled", S:Get("turn.smoothEnabled"))
+  B:SetNative("turn_smooth_rate", S:Get("turn.smoothRate"))
+  B:SetNative("turn_fov_enabled", S:Get("turn.fovEnabled"))
+  B:SetNative("turn_fov_boost_deg", S:Get("turn.fovBoostDeg"))
+  B:SetNative("turn_fov_sens_rads", S:Get("turn.fovSensRadS"))
+  B:SetNative("near_clip_enabled", S:Get("turn.nearClipEnabled"))
+  B:SetNative("near_clip_dist", S:Get("turn.nearClipDist"))
 end
 
 function B:Capability(prop)

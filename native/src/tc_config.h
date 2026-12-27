@@ -53,6 +53,16 @@ struct Config {
     bool sightlineEnabled = true;    // 5. Anti-occlusion sightline pitch solver
     float sightlineFloorDeg = -55.0f;// [-70.0, -15.0] deg
 
+    // [Turning] (anti-clip orbit smoothing & turn-velocity FOV blur feel)
+    bool verticalOnlyDamping = true; // default true: prevents chord-cutting/clipping while turning!
+    bool turnSmoothEnabled = false;  // optional angular orbit smoothing
+    float turnSmoothRate = 18.0f;    // [4.0, 40.0] 1/s
+    bool turnFovEnabled = true;      // subtle FOV widen on fast turns (motion-blur feel)
+    float turnFovBoostDeg = 4.0f;    // [0.0, 12.0] deg
+    float turnFovSensRadS = 4.5f;    // [1.0, 12.0] rad/s for full boost
+    bool nearClipEnabled = false;    // optional camera near-clip distance override
+    float nearClipDist = 0.55f;      // [0.2, 1.5] yd
+
     // [Compatibility]
     bool respectUnitXPOffsets = false;
 };

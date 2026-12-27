@@ -54,6 +54,15 @@ S.SCHEMA = {
   ["souls.targetLockZBias"] = { kind = "number", default = 1.25, min = 0.0, max = 3.0 },
   ["souls.sightlineEnabled"] = { kind = "bool", default = true },
   ["souls.sightlineFloorDeg"] = { kind = "number", default = -55.0, min = -70.0, max = -15.0 },
+  -- Turning & Motion-Blur-Feel (anti-clip orbit smoothing)
+  ["turn.verticalOnlyDamp"] = { kind = "bool", default = true },
+  ["turn.smoothEnabled"] = { kind = "bool", default = false },
+  ["turn.smoothRate"] = { kind = "number", default = 18.0, min = 4.0, max = 40.0 },
+  ["turn.fovEnabled"] = { kind = "bool", default = true },
+  ["turn.fovBoostDeg"] = { kind = "number", default = 4.0, min = 0.0, max = 12.0 },
+  ["turn.fovSensRadS"] = { kind = "number", default = 4.5, min = 1.0, max = 12.0 },
+  ["turn.nearClipEnabled"] = { kind = "bool", default = false },
+  ["turn.nearClipDist"] = { kind = "number", default = 0.55, min = 0.2, max = 1.5 },
 }
 
 -- Display order for UI
@@ -75,6 +84,9 @@ S.KEY_ORDER = {
   "souls.lockCapEnabled", "souls.lockTrackRate",
   "souls.targetLockEnabled", "souls.targetLockStrength", "souls.targetLockZBias",
   "souls.sightlineEnabled", "souls.sightlineFloorDeg",
+  "turn.verticalOnlyDamp", "turn.smoothEnabled", "turn.smoothRate",
+  "turn.fovEnabled", "turn.fovBoostDeg", "turn.fovSensRadS",
+  "turn.nearClipEnabled", "turn.nearClipDist",
 }
 
 local function isFinite(v)

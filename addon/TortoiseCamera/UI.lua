@@ -226,6 +226,16 @@ function U:ResetPage(idx)
     if TC.Backend then TC.Backend:SyncAllFromSettings() end
     TC:Print("reset Souls Combat page to defaults.")
   elseif idx == 5 then
+    local keys = {
+      "turn.verticalOnlyDamp", "turn.smoothEnabled", "turn.smoothRate",
+      "turn.fovEnabled", "turn.fovBoostDeg", "turn.fovSensRadS",
+      "turn.nearClipEnabled", "turn.nearClipDist",
+    }
+    local i
+    for i = 1, table.getn(keys) do S:ResetKey(keys[i]) end
+    if TC.Backend then TC.Backend:SyncAllFromSettings() end
+    TC:Print("reset Turning page to defaults.")
+  elseif idx == 6 then
     TC.state.trace = false
     TC.state.traceRing = {}
     TC.state.traceNext = 1
@@ -257,7 +267,7 @@ function U:EnsureFrame()
   if U.built and U.frame then return end
 
   local f = CreateFrame("Frame", "TortoiseCameraPanel", UIParent)
-  f:SetWidth(540)
+  f:SetWidth(586)
   f:SetHeight(466)
   f:SetPoint("CENTER", UIParent, "CENTER", 0, 0)
   f:SetMovable(true)
@@ -308,12 +318,12 @@ function U:EnsureFrame()
 
   U.header = MakeLabel(f, "", 20, -38, 500, "GameFontHighlightSmall")
 
-  -- 5 clean horizontal tab buttons
-  local tabNames = { "Presets", "FOV & Zoom", "ActionCam", "Souls Combat", "Diagnostics" }
+  -- 6 clean horizontal tab buttons
+  local tabNames = { "Presets", "FOV & Zoom", "ActionCam", "Souls", "Turning", "Diag" }
   local i
   for i = 1, table.getn(tabNames) do
     local idx = i
-    local tb = NewButton(f, tabNames[i], 18 + (i - 1) * 101, -64, 98, 24, function() U:SelectTab(idx) end)
+    local tb = NewButton(f, tabNames[i], 18 + (i - 1) * 92, -64, 89, 24, function() U:SelectTab(idx) end)
     tb._title = tabNames[i]
     U.tabButtons[i] = tb
   end
@@ -580,10 +590,63 @@ function U:EnsureFrame()
   NewButton(t4, "Reset This Page", 362, -310, 128, 22, function() U:ResetPage(4) end)
 
   -- =======================================================================
-  -- TAB 5: Diagnostics
+  -- TAB 5: Turning & Speed-Blur Feel (anti-clip orbit smoothing)
+  -- =======================================================================
+  local tTurn = NewTabPage(f)
+  U.tabs[5] = tTurn
+  MakeSectionTitle(tTurn, "Smooth Turning & Anti-Clip", 14, -12, 470)
+  C.vertOnlyBtn = NewButton(tTurn, "Vertical-Only Damp", 14, -34, 154, 24, function()
+    local nv = not TC.Settings:Get("turn.verticalOnlyDamp")
+    TC.Settings:Set("turn.verticalOnlyDamp", nv, true)
+    if TC.Backend then TC.Backend:SetNative("vertical_only_damping", nv) end
+    U:Refresh()
+  end)
+  C.turnSmoothBtn = NewButton(tTurn, "Orbit Smooth", 174, -34, 154, 24, function()
+    local nv = not TC.Settings:Get("turn.smoothEnabled")
+    TC.Settings:Set("turn.smoothEnabled", nv, true)
+    if TC.Backend then TC.Backend:SetNative("turn_smooth_enabled", nv) end
+    U:Refresh()
+  end)
+  C.turnFovBtn = NewButton(tTurn, "Turn FOV Pulse", 334, -34, 152, 24, function()
+    local nv = not TC.Settings:Get("turn.fovEnabled")
+    TC.Settings:Set("turn.fovEnabled", nv, true)
+    if TC.Backend then TC.Backend:SetNative("turn_fov_enabled", nv) end
+    U:Refresh()
+  end)
+  C.turnRateSlider = NewSlider(tTurn, "Turn Smooth Rate (/s)", 14, -84, 360, 4.0, 40.0, 1.0, function(v)
+    TC.Settings:Set("turn.smoothRate", v, true)
+    if TC.Backend then TC.Backend:SetNative("turn_smooth_rate", v) end
+    U:Refresh()
+  end)
+  C.turnFovBoostSlider = NewSlider(tTurn, "Turn FOV Boost / Blur Feel (deg)", 14, -128, 360, 0.0, 12.0, 0.5, function(v)
+    TC.Settings:Set("turn.fovBoostDeg", v, true)
+    if TC.Backend then TC.Backend:SetNative("turn_fov_boost_deg", v) end
+    U:Refresh()
+  end)
+  C.turnSensSlider = NewSlider(tTurn, "Turn Speed Sensitivity (rad/s)", 14, -172, 360, 1.0, 12.0, 0.5, function(v)
+    TC.Settings:Set("turn.fovSensRadS", v, true)
+    if TC.Backend then TC.Backend:SetNative("turn_fov_sens_rads", v) end
+    U:Refresh()
+  end)
+  C.nearClipBtn = NewButton(tTurn, "Near-Clip Guard", 14, -214, 170, 24, function()
+    local nv = not TC.Settings:Get("turn.nearClipEnabled")
+    TC.Settings:Set("turn.nearClipEnabled", nv, true)
+    if TC.Backend then TC.Backend:SetNative("near_clip_enabled", nv) end
+    U:Refresh()
+  end)
+  C.nearClipSlider = NewSlider(tTurn, "Near-Clip Distance (yd)", 14, -258, 360, 0.2, 1.5, 0.05, function(v)
+    TC.Settings:Set("turn.nearClipDist", v, true)
+    if TC.Backend then TC.Backend:SetNative("near_clip_dist", v) end
+    U:Refresh()
+  end)
+  MakeLabel(tTurn, "Vertical-Only Damp prevents world-space chord clipping while turning. True pixel motion blur needs a separate D3D9 shader hook (not bundled to avoid DXVK/comfyatmos conflicts).", 14, -296, 338, "GameFontNormalSmall")
+  NewButton(tTurn, "Reset This Page", 362, -310, 128, 22, function() U:ResetPage(5) end)
+
+  -- =======================================================================
+  -- TAB 6: Diagnostics
   -- =======================================================================
   local t5 = NewTabPage(f)
-  U.tabs[5] = t5
+  U.tabs[6] = t5
   MakeSectionTitle(t5, "DLL, Peers & Capabilities", 14, -12, 470)
   C.diagText = MakeLabel(t5, "", 14, -34, 470, "GameFontHighlightSmall")
   C.traceBtn = NewButton(t5, "Trace", 14, -154, 152, 26, function()
@@ -595,7 +658,7 @@ function U:EnsureFrame()
   end)
   MakeSectionTitle(t5, "Slash Commands", 14, -200, 470)
   MakeLabel(t5, "/tc fov <45-130|off>   /tc zoom <1-50|off>   /tc swap\n/tc shake [0.1-1.0]    /tc preset classic|actioncam|souls|comfort\n/tc saveini   /tc status   /tc diag   /tc reset", 14, -222, 470, "GameFontHighlightSmall")
-  NewButton(t5, "Reset This Page", 362, -310, 128, 22, function() U:ResetPage(5) end)
+  NewButton(t5, "Reset This Page", 362, -310, 128, 22, function() U:ResetPage(6) end)
 
   U.frame = f
   U.built = true
@@ -629,6 +692,10 @@ function U:Refresh()
   SetToggleText(C.lockBtn, "3D Target Lock", S:Get("souls.targetLockEnabled"))
   SetToggleText(C.quickLockBtn, "Lock", S:Get("souls.targetLockEnabled"))
   SetToggleText(C.sightBtn, "5. Sightline", S:Get("souls.sightlineEnabled"))
+  SetToggleText(C.vertOnlyBtn, "Vertical-Only", S:Get("turn.verticalOnlyDamp"))
+  SetToggleText(C.turnSmoothBtn, "Orbit Smooth", S:Get("turn.smoothEnabled"))
+  SetToggleText(C.turnFovBtn, "Turn FOV", S:Get("turn.fovEnabled"))
+  SetToggleText(C.nearClipBtn, "Near-Clip Guard", S:Get("turn.nearClipEnabled"))
   SetToggleText(C.traceBtn, "Trace", TC.state.trace)
 
   -- Sync slider positions quietly (prevents feedback loop into OnValueChanged)
@@ -646,6 +713,10 @@ function U:Refresh()
   SetSliderQuiet(C.lockZSlider, S:Get("souls.targetLockZBias"))
   SetSliderQuiet(C.lockRateSlider, S:Get("souls.lockTrackRate"))
   SetSliderQuiet(C.sightSlider, S:Get("souls.sightlineFloorDeg"))
+  SetSliderQuiet(C.turnRateSlider, S:Get("turn.smoothRate"))
+  SetSliderQuiet(C.turnFovBoostSlider, S:Get("turn.fovBoostDeg"))
+  SetSliderQuiet(C.turnSensSlider, S:Get("turn.fovSensRadS"))
+  SetSliderQuiet(C.nearClipSlider, S:Get("turn.nearClipDist"))
 
   -- Crisp live value readouts
   C.fovSlider._valLabel:SetText(string.format("%.0f deg", S:Get("native.baseFovDeg")))
@@ -663,6 +734,10 @@ function U:Refresh()
   C.lockZSlider._valLabel:SetText(string.format("%.2f yd", S:Get("souls.targetLockZBias")))
   C.lockRateSlider._valLabel:SetText(string.format("%.0f/s", S:Get("souls.lockTrackRate")))
   C.sightSlider._valLabel:SetText(string.format("%.0f deg", S:Get("souls.sightlineFloorDeg")))
+  C.turnRateSlider._valLabel:SetText(string.format("%.0f/s", S:Get("turn.smoothRate")))
+  C.turnFovBoostSlider._valLabel:SetText(string.format("+%.1f deg", S:Get("turn.fovBoostDeg")))
+  C.turnSensSlider._valLabel:SetText(string.format("%.1f rad/s", S:Get("turn.fovSensRadS")))
+  C.nearClipSlider._valLabel:SetText(string.format("%.2f yd", S:Get("turn.nearClipDist")))
 end
 
 function U:UpdateMinimapPosition()

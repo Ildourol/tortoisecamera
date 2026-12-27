@@ -96,6 +96,16 @@ bool LoadConfigFromIni(const wchar_t* iniPath, Config& cfg) {
     cfg.sightlineEnabled = ReadBool(iniPath, L"SoulsCombat", L"sightline_enabled", cfg.sightlineEnabled);
     cfg.sightlineFloorDeg = ReadFloat(iniPath, L"SoulsCombat", L"sightline_floor_deg", cfg.sightlineFloorDeg, -70.0f, -15.0f);
 
+    // [Turning]
+    cfg.verticalOnlyDamping = ReadBool(iniPath, L"Turning", L"vertical_only_damping", cfg.verticalOnlyDamping);
+    cfg.turnSmoothEnabled = ReadBool(iniPath, L"Turning", L"turn_smooth_enabled", cfg.turnSmoothEnabled);
+    cfg.turnSmoothRate = ReadFloat(iniPath, L"Turning", L"turn_smooth_rate", cfg.turnSmoothRate, 4.0f, 40.0f);
+    cfg.turnFovEnabled = ReadBool(iniPath, L"Turning", L"turn_fov_enabled", cfg.turnFovEnabled);
+    cfg.turnFovBoostDeg = ReadFloat(iniPath, L"Turning", L"turn_fov_boost_deg", cfg.turnFovBoostDeg, 0.0f, 12.0f);
+    cfg.turnFovSensRadS = ReadFloat(iniPath, L"Turning", L"turn_fov_sens_rads", cfg.turnFovSensRadS, 1.0f, 12.0f);
+    cfg.nearClipEnabled = ReadBool(iniPath, L"Turning", L"near_clip_enabled", cfg.nearClipEnabled);
+    cfg.nearClipDist = ReadFloat(iniPath, L"Turning", L"near_clip_dist", cfg.nearClipDist, 0.2f, 1.5f);
+
     // [Compatibility]
     cfg.respectUnitXPOffsets = ReadBool(iniPath, L"Compatibility", L"respect_unitxp_offsets", cfg.respectUnitXPOffsets);
     return true;

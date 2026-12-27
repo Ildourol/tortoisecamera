@@ -19,7 +19,7 @@
 
 namespace {
 
-constexpr const char* kVersion = "0.3.1-r4";
+constexpr const char* kVersion = "0.3.2-r5";
 constexpr const char* kAllowedSha256_7272 = "4cbd65ebf2f3f88dc1e52f76af783639b9dc17dda7314650d0ac3440a6b71ff1";
 
 // WoW 1.12.1 / 1.18.1 (build 7272) base VAs (verified against WoW.exe bytes on disk)
@@ -44,6 +44,7 @@ constexpr uint32_t kCamOff_Pos = 0x08u;            // Vec3
 constexpr uint32_t kCamOff_Forward = 0x14u;        // Vec3
 constexpr uint32_t kCamOff_Right = 0x20u;          // Vec3
 constexpr uint32_t kCamOff_Up = 0x2Cu;             // Vec3
+constexpr uint32_t kCamOff_NearClip = 0x38u;       // float
 constexpr uint32_t kCamOff_Fov = 0x40u;            // float (radians)
 constexpr uint32_t kCamOff_CurrentDist = 0xECu;    // float
 constexpr uint32_t kCamOff_DesiredDist = 0x198u;   // float
@@ -121,6 +122,13 @@ struct RuntimeState {
     float bobPhase = 0.0f;
     float curSpeedNorm = 0.0f;       // smoothly ramped 0..1 for movement FOV & bob
     float smoothDt = 0.016f;         // EMA-filtered frame delta (removes frame-time jitter)
+    // Turning controller state
+    float lastRawYaw = 0.0f;
+    bool hasLastRawYaw = false;
+    float turnVelNorm = 0.0f;        // smoothed angular turn speed [0..1]
+    float curTurnYaw = 0.0f;
+    float curTurnPitch = 0.0f;
+    bool hasTurnAngles = false;
 
     tc::TraumaShake shake;
     tc::SplitPivotDamping pivotDamp;
@@ -237,6 +245,7 @@ void ApplyCameraEffects(uint32_t camera, float dt) {
         auto* fwd = reinterpret_cast<tc::Vec3*>(camera + kCamOff_Forward);
         auto* right = reinterpret_cast<tc::Vec3*>(camera + kCamOff_Right);
         auto* up = reinterpret_cast<tc::Vec3*>(camera + kCamOff_Up);
+        auto* nearClipPtr = reinterpret_cast<float*>(camera + kCamOff_NearClip);
         auto* fovPtr = reinterpret_cast<float*>(camera + kCamOff_Fov);
         auto* curDistPtr = reinterpret_cast<float*>(camera + kCamOff_CurrentDist);
         auto* desDistPtr = reinterpret_cast<float*>(camera + kCamOff_DesiredDist);
@@ -250,16 +259,39 @@ void ApplyCameraEffects(uint32_t camera, float dt) {
         g_rt.lastNativeFovRad = nativeFovRad;
         g_rt.lastNativeDist = nativeDist;
 
+        // Optional near-clip distance guard (prevents slicing character/close geometry)
+        if (cfg.nearClipEnabled) {
+            const float curNear = *nearClipPtr;
+            if (std::isfinite(curNear) && curNear >= 0.05f && curNear <= 5.0f) {
+                *nearClipPtr = tc::Sanitize(cfg.nearClipDist, 0.2f, 1.5f, curNear);
+            }
+        }
+
+        // Measure live angular turn velocity for turn FOV blur pulse
+        const float rawYaw = std::atan2(fwd->y, fwd->x);
+        const float rawPitch = std::asin(tc::Sanitize(fwd->z, -0.99f, 0.99f, 0.0f));
+        float wantTurnVel = 0.0f;
+        if (g_rt.hasLastRawYaw && dt > 0.0005f) {
+            const float dyaw = std::fabs(tc::WrapAngle(rawYaw - g_rt.lastRawYaw));
+            const float radPerSec = dyaw / dt;
+            wantTurnVel = std::max(0.0f, std::min(1.0f, radPerSec / tc::Sanitize(cfg.turnFovSensRadS, 1.0f, 12.0f, 4.5f)));
+        }
+        g_rt.lastRawYaw = rawYaw;
+        g_rt.hasLastRawYaw = true;
+        g_rt.turnVelNorm = tc::ExpSmooth(g_rt.turnVelNorm, wantTurnVel, 8.0f, dt, 0.001f);
+
         // Smoothly ramp movement intensity 0..1 so FOV boost & head-bob glide instead of popping
         const float targetSpd = g_rt.moving ? 1.0f : 0.0f;
         g_rt.curSpeedNorm = tc::ExpSmooth(g_rt.curSpeedNorm, targetSpd, 4.0f, dt, 0.0005f);
 
-        // 1. Live FOV + dynamic movement FOV (always safe; UnitXP does not touch FOV)
+        // 1. Live FOV + dynamic movement FOV + turn FOV blur pulse (always safe; UnitXP does not touch FOV)
+        const float turnFovAdd = (!cfg.reducedMotion && cfg.turnFovEnabled) ? (g_rt.turnVelNorm * tc::Sanitize(cfg.turnFovBoostDeg, 0.0f, 12.0f, 0.0f)) : 0.0f;
         const bool wantFov = cfg.fovOverride || (std::fabs(g_rt.targetFovDeltaDeg) > 0.01f) ||
-                             (!cfg.reducedMotion && g_rt.curSpeedNorm > 0.001f && cfg.moveFovDeg > 0.01f);
+                             (!cfg.reducedMotion && g_rt.curSpeedNorm > 0.001f && cfg.moveFovDeg > 0.01f) ||
+                             (turnFovAdd > 0.01f);
         if (wantFov) {
             const float baseDeg = cfg.fovOverride ? cfg.baseFovDeg : (nativeFovRad * tc::kRadToDeg);
-            float targetDeg = tc::Sanitize(baseDeg + g_rt.targetFovDeltaDeg, 45.0f, 130.0f, baseDeg);
+            float targetDeg = tc::Sanitize(baseDeg + g_rt.targetFovDeltaDeg + turnFovAdd, 45.0f, 130.0f, baseDeg);
             targetDeg = tc::ComputeTargetFovDeg(targetDeg, g_rt.curSpeedNorm, cfg.moveFovDeg, cfg.reducedMotion);
             if (!g_rt.curFovInit) {
                 g_rt.curFovDeg = nativeFovRad * tc::kRadToDeg;
@@ -299,10 +331,42 @@ void ApplyCameraEffects(uint32_t camera, float dt) {
         if (nativeDist < 0.5f) return;
 
         // 5. Split XZ / Y pivot damping + teleport snap (jackke88/wow-souls #2)
+        // FIX: When verticalOnlyDamping is true (default), ONLY damp Z so horizontal turning
+        // stays 100% locked to the circular orbit arc — zero chord-cutting / character clipping!
         if (cfg.splitDampingEnabled) {
+            const float rawX = pos->x;
+            const float rawY = pos->y;
             *pos = g_rt.pivotDamp.Update(*pos, dt, cfg.followRateXZ, cfg.followRateZ, cfg.followSnapDist);
+            if (cfg.verticalOnlyDamping) {
+                pos->x = rawX;
+                pos->y = rawY;
+                g_rt.pivotDamp.smoothed.x = rawX;
+                g_rt.pivotDamp.smoothed.y = rawY;
+            }
         } else {
             g_rt.pivotDamp.Reset();
+        }
+
+        // 5b. Optional angular orbit turn smoothing (spherical arc — never clips!)
+        if (cfg.turnSmoothEnabled && !cfg.targetLockEnabled) {
+            if (!g_rt.hasTurnAngles) {
+                g_rt.curTurnYaw = rawYaw;
+                g_rt.curTurnPitch = rawPitch;
+                g_rt.hasTurnAngles = true;
+            }
+            const float tr = tc::Sanitize(cfg.turnSmoothRate, 4.0f, 40.0f, 18.0f);
+            g_rt.curTurnYaw = tc::ExpSmoothAngle(g_rt.curTurnYaw, rawYaw, tr, dt, 0.0001f);
+            g_rt.curTurnPitch = tc::ExpSmoothAngle(g_rt.curTurnPitch, rawPitch, tr, dt, 0.0001f);
+            const float cp = std::cos(g_rt.curTurnPitch);
+            tc::Vec3 tFwd = tc::VecNormalize({ cp * std::cos(g_rt.curTurnYaw), cp * std::sin(g_rt.curTurnYaw), std::sin(g_rt.curTurnPitch) }, *fwd);
+            const tc::Vec3 worldUp = { 0.0f, 0.0f, 1.0f };
+            tc::Vec3 tRight = tc::VecNormalize(tc::VecCross(tFwd, worldUp), *right);
+            tc::Vec3 tUp = tc::VecNormalize(tc::VecCross(tRight, tFwd), *up);
+            *fwd = tFwd;
+            *right = tRight;
+            *up = tUp;
+        } else {
+            g_rt.hasTurnAngles = false;
         }
 
         // 6. Head bobbing (smoothly ramped Z oscillation; suppressed on reduced_motion)
@@ -443,6 +507,11 @@ bool HandleLuaSet(const char* key, void* L, int top) {
     if (std::strcmp(key, "lock_cap_enabled") == 0) { g_cfg.lockCapEnabled = bval; return true; }
     if (std::strcmp(key, "target_lock_enabled") == 0) { g_cfg.targetLockEnabled = bval; return true; }
     if (std::strcmp(key, "sightline_enabled") == 0) { g_cfg.sightlineEnabled = bval; return true; }
+    // Turning & motion-blur-feel booleans
+    if (std::strcmp(key, "vertical_only_damping") == 0) { g_cfg.verticalOnlyDamping = bval; return true; }
+    if (std::strcmp(key, "turn_smooth_enabled") == 0) { g_cfg.turnSmoothEnabled = bval; return true; }
+    if (std::strcmp(key, "turn_fov_enabled") == 0) { g_cfg.turnFovEnabled = bval; return true; }
+    if (std::strcmp(key, "near_clip_enabled") == 0) { g_cfg.nearClipEnabled = bval; return true; }
 
     if (!hasNum || !std::isfinite(num)) return false;
 
@@ -473,6 +542,11 @@ bool HandleLuaSet(const char* key, void* L, int top) {
     if (std::strcmp(key, "target_lock_strength") == 0) { g_cfg.targetLockStrength = tc::Sanitize(num, 0.05f, 1.0f, g_cfg.targetLockStrength); return true; }
     if (std::strcmp(key, "target_lock_z_bias") == 0) { g_cfg.targetLockZBias = tc::Sanitize(num, 0.0f, 3.0f, g_cfg.targetLockZBias); return true; }
     if (std::strcmp(key, "sightline_floor_deg") == 0) { g_cfg.sightlineFloorDeg = tc::Sanitize(num, -70.0f, -15.0f, g_cfg.sightlineFloorDeg); return true; }
+    // Turning & motion-blur-feel floats
+    if (std::strcmp(key, "turn_smooth_rate") == 0) { g_cfg.turnSmoothRate = tc::Sanitize(num, 4.0f, 40.0f, g_cfg.turnSmoothRate); return true; }
+    if (std::strcmp(key, "turn_fov_boost_deg") == 0) { g_cfg.turnFovBoostDeg = tc::Sanitize(num, 0.0f, 12.0f, g_cfg.turnFovBoostDeg); return true; }
+    if (std::strcmp(key, "turn_fov_sens_rads") == 0) { g_cfg.turnFovSensRadS = tc::Sanitize(num, 1.0f, 12.0f, g_cfg.turnFovSensRadS); return true; }
+    if (std::strcmp(key, "near_clip_dist") == 0) { g_cfg.nearClipDist = tc::Sanitize(num, 0.2f, 1.5f, g_cfg.nearClipDist); return true; }
     return false;
 }
 
@@ -517,6 +591,18 @@ void SaveCoreSettingsToIni() {
     tc::SaveKeyToIni(g_iniPath, L"SoulsCombat", L"sightline_enabled", g_cfg.sightlineEnabled ? L"true" : L"false");
     swprintf_s(buf, L"%.1f", g_cfg.sightlineFloorDeg);
     tc::SaveKeyToIni(g_iniPath, L"SoulsCombat", L"sightline_floor_deg", buf);
+    tc::SaveKeyToIni(g_iniPath, L"Turning", L"vertical_only_damping", g_cfg.verticalOnlyDamping ? L"true" : L"false");
+    tc::SaveKeyToIni(g_iniPath, L"Turning", L"turn_smooth_enabled", g_cfg.turnSmoothEnabled ? L"true" : L"false");
+    swprintf_s(buf, L"%.1f", g_cfg.turnSmoothRate);
+    tc::SaveKeyToIni(g_iniPath, L"Turning", L"turn_smooth_rate", buf);
+    tc::SaveKeyToIni(g_iniPath, L"Turning", L"turn_fov_enabled", g_cfg.turnFovEnabled ? L"true" : L"false");
+    swprintf_s(buf, L"%.1f", g_cfg.turnFovBoostDeg);
+    tc::SaveKeyToIni(g_iniPath, L"Turning", L"turn_fov_boost_deg", buf);
+    swprintf_s(buf, L"%.1f", g_cfg.turnFovSensRadS);
+    tc::SaveKeyToIni(g_iniPath, L"Turning", L"turn_fov_sens_rads", buf);
+    tc::SaveKeyToIni(g_iniPath, L"Turning", L"near_clip_enabled", g_cfg.nearClipEnabled ? L"true" : L"false");
+    swprintf_s(buf, L"%.2f", g_cfg.nearClipDist);
+    tc::SaveKeyToIni(g_iniPath, L"Turning", L"near_clip_dist", buf);
 }
 
 // Chained hook on UnitXP Lua dispatcher (0x00517350).

@@ -4,7 +4,7 @@
 if type(TortoiseCamera) ~= "table" then TortoiseCamera = {} end
 local TC = TortoiseCamera
 
-TC.VERSION = "0.3.1-r4"
+TC.VERSION = "0.3.2-r5"
 TC.ADDON = "TortoiseCamera"
 TC.SCHEMA_VERSION = 1
 
