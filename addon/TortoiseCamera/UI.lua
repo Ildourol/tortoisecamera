@@ -190,6 +190,52 @@ local function NewTabPage(parent)
   return p
 end
 
+function U:ResetPage(idx)
+  local S = TC.Settings
+  if not S then return end
+  if idx == 1 then
+    TC:ResetAll()
+    U:Refresh()
+    return
+  elseif idx == 2 then
+    local keys = { "native.fovOverride", "native.baseFovDeg", "native.moveFovDeg", "zoom.step", "zoom.smoothTauSec" }
+    local i
+    for i = 1, table.getn(keys) do S:ResetKey(keys[i]) end
+    if TC.Backend then
+      TC.Backend:SetNative("zoom_active", false)
+      TC.Backend:SyncAllFromSettings()
+    end
+    TC:Print("reset FOV & Zoom page to defaults.")
+  elseif idx == 3 then
+    local keys = { "native.shoulderX", "native.verticalZ", "native.pitchBiasRad", "native.bobEnabled", "native.bobAmplitude", "native.dialogueEnabled", "motion.reducedMotion", "native.respectUnitXP" }
+    local i
+    for i = 1, table.getn(keys) do S:ResetKey(keys[i]) end
+    if TC.Backend then TC.Backend:SyncAllFromSettings() end
+    TC:Print("reset ActionCam page to defaults.")
+  elseif idx == 4 then
+    local keys = {
+      "souls.shakeEnabled", "souls.shakeScale", "souls.shakeDecay",
+      "souls.splitDamping", "souls.followRateXZ", "souls.followRateZ",
+      "souls.bossRigEnabled", "souls.bossRigRate",
+      "souls.lockCapEnabled", "souls.lockTrackRate",
+      "souls.targetLockEnabled", "souls.targetLockStrength", "souls.targetLockZBias",
+      "souls.sightlineEnabled", "souls.sightlineFloorDeg",
+    }
+    local i
+    for i = 1, table.getn(keys) do S:ResetKey(keys[i]) end
+    if TC.Backend then TC.Backend:SyncAllFromSettings() end
+    TC:Print("reset Souls Combat page to defaults.")
+  elseif idx == 5 then
+    TC.state.trace = false
+    TC.state.traceRing = {}
+    TC.state.traceNext = 1
+    TC.state.traceCount = 0
+    TC.state.lastError = nil
+    TC:Print("cleared Diagnostics trace & last error.")
+  end
+  U:Refresh()
+end
+
 function U:SelectTab(idx)
   U.activeTab = idx
   local i
@@ -334,7 +380,8 @@ function U:EnsureFrame()
     if TC.Backend then TC.Backend:ToggleLock() end; U:Refresh()
   end)
 
-  MakeLabel(t1, "Tip: Right-click minimap icon to toggle ON/OFF | /tc lock toggles 3D Target Lock.", 14, -308, 470, "GameFontNormalSmall")
+  MakeLabel(t1, "Tip: Right-click minimap icon to toggle ON/OFF | /tc lock toggles 3D Target Lock.", 14, -304, 340, "GameFontNormalSmall")
+  NewButton(t1, "Reset This Page", 362, -310, 128, 22, function() U:ResetPage(1) end)
 
   -- =======================================================================
   -- TAB 2: FOV & Zoom (all sliders!)
@@ -375,6 +422,7 @@ function U:EnsureFrame()
   C.tauSlider = NewSlider(t2, "Zoom Smoothing (s)", 14, -306, 260, 0.02, 1.0, 0.02, function(v)
     TC.Settings:Set("zoom.smoothTauSec", v, true); U:Refresh()
   end)
+  NewButton(t2, "Reset This Page", 362, -310, 128, 22, function() U:ResetPage(2) end)
 
   -- =======================================================================
   -- TAB 3: ActionCam & Offsets
@@ -440,6 +488,8 @@ function U:EnsureFrame()
     end
     U:Refresh()
   end)
+
+  NewButton(t3, "Reset This Page", 362, -316, 128, 22, function() U:ResetPage(3) end)
 
   -- =======================================================================
   -- TAB 4: Souls Combat (ALL 5 jackke88/wow-souls features!)
@@ -516,11 +566,12 @@ function U:EnsureFrame()
     if TC.Backend then TC.Backend:SetNative("lock_track_rate", v) end
     U:Refresh()
   end)
-  C.sightSlider = NewSlider(t4, "Sightline Floor (deg)", 14, -308, 360, -70, -15, 1, function(v)
+  C.sightSlider = NewSlider(t4, "Sightline Floor (deg)", 14, -308, 250, -70, -15, 1, function(v)
     TC.Settings:Set("souls.sightlineFloorDeg", v, true)
     if TC.Backend then TC.Backend:SetNative("sightline_floor_deg", v) end
     U:Refresh()
   end)
+  NewButton(t4, "Reset This Page", 362, -310, 128, 22, function() U:ResetPage(4) end)
 
   -- =======================================================================
   -- TAB 5: Diagnostics
@@ -538,6 +589,7 @@ function U:EnsureFrame()
   end)
   MakeSectionTitle(t5, "Slash Commands", 14, -200, 470)
   MakeLabel(t5, "/tc fov <45-130|off>   /tc zoom <1-50|off>   /tc swap\n/tc shake [0.1-1.0]    /tc preset classic|actioncam|souls|comfort\n/tc saveini   /tc status   /tc diag   /tc reset", 14, -222, 470, "GameFontHighlightSmall")
+  NewButton(t5, "Reset This Page", 362, -310, 128, 22, function() U:ResetPage(5) end)
 
   U.frame = f
   U.built = true
