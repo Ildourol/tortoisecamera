@@ -51,7 +51,7 @@ struct Config {
     float sightlineFloorDeg = -55.0f;// [-70.0, -15.0] deg
 
     // [Compatibility]
-    bool respectUnitXPOffsets = true;
+    bool respectUnitXPOffsets = false;
 };
 
 bool LoadConfigFromIni(const wchar_t* iniPath, Config& cfg);

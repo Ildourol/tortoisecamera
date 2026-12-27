@@ -37,7 +37,7 @@ S.SCHEMA = {
   ["native.bobEnabled"] = { kind = "bool", default = false },
   ["native.bobAmplitude"] = { kind = "number", default = 0.04, min = 0.0, max = 0.25 },
   ["native.dialogueEnabled"] = { kind = "bool", default = true },
-  ["native.respectUnitXP"] = { kind = "bool", default = true },
+  ["native.respectUnitXP"] = { kind = "bool", default = false },
   -- Souls Combat (jackke88/wow-souls, MIT/Apache-2.0)
   ["souls.shakeEnabled"] = { kind = "bool", default = true },
   ["souls.shakeScale"] = { kind = "number", default = 0.65, min = 0.0, max = 1.0 },

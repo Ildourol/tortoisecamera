@@ -130,9 +130,18 @@ uintptr_t Slide(uint32_t va) {
     return static_cast<uintptr_t>(va) + g_baseSlide;
 }
 
-bool CheckPrologue(uintptr_t addr, const uint8_t* expected, size_t len) {
+bool CheckPrologueOrDetour(uintptr_t addr, const uint8_t* expected, size_t len, uint8_t outBytes[6], bool& outIsDetour) {
+    outIsDetour = false;
     __try {
-        return std::memcmp(reinterpret_cast<const void*>(addr), expected, len) == 0;
+        std::memcpy(outBytes, reinterpret_cast<const void*>(addr), 6);
+        if (std::memcmp(outBytes, expected, len) == 0) return true;
+        // Accept an existing x86 JMP rel32 (0xE9) detour installed by a peer DLL (e.g. UnitXP_SP3.dll).
+        // MinHook safely chains on top of an existing E9 trampoline!
+        if (outBytes[0] == 0xE9) {
+            outIsDetour = true;
+            return true;
+        }
+        return false;
     } __except (EXCEPTION_EXECUTE_HANDLER) {
         return false;
     }
@@ -647,16 +656,25 @@ extern "C" __declspec(dllexport) DWORD Load() {
     p_lua_pushnumber = reinterpret_cast<FnLuaPushNumber>(Slide(kVA_LuaPushNumber));
     p_lua_pushstring = reinterpret_cast<FnLuaPushString>(Slide(kVA_LuaPushString));
 
-    // Prologue check before hooking (never blindly overwrite unknown bytes)
+    // Prologue check before hooking: accept original bytes OR an existing E9 peer detour (e.g. UnitXP_SP3.dll)
     const uintptr_t camAddr = Slide(kVA_CGCameraUpdate);
     const uintptr_t luaAddr = Slide(kVA_LuaDispatch);
-    const bool camOk = CheckPrologue(camAddr, kPrologue_CamUpdate, sizeof(kPrologue_CamUpdate));
-    const bool luaOk = CheckPrologue(luaAddr, kPrologue_LuaDispatch, sizeof(kPrologue_LuaDispatch));
-    g_log.Write("prologue check: CGCameraUpdate=%d (0x%08X) LuaDispatch=%d (0x%08X)",
-                camOk, static_cast<unsigned>(camAddr), luaOk, static_cast<unsigned>(luaAddr));
+    uint8_t camBytes[6] = {}, luaBytes[6] = {};
+    bool camDetour = false, luaDetour = false;
+    const bool camOk = CheckPrologueOrDetour(camAddr, kPrologue_CamUpdate, sizeof(kPrologue_CamUpdate), camBytes, camDetour);
+    const bool luaOk = CheckPrologueOrDetour(luaAddr, kPrologue_LuaDispatch, sizeof(kPrologue_LuaDispatch), luaBytes, luaDetour);
+    g_log.Write("prologue check: CGCameraUpdate=%d (detour=%d, 0x%08X: %02X %02X %02X %02X %02X %02X)",
+                camOk, camDetour, static_cast<unsigned>(camAddr),
+                camBytes[0], camBytes[1], camBytes[2], camBytes[3], camBytes[4], camBytes[5]);
+    g_log.Write("prologue check: LuaDispatch=%d (detour=%d, 0x%08X: %02X %02X %02X %02X %02X %02X)",
+                luaOk, luaDetour, static_cast<unsigned>(luaAddr),
+                luaBytes[0], luaBytes[1], luaBytes[2], luaBytes[3], luaBytes[4], luaBytes[5]);
 
     if (!camOk) {
-        g_log.Write("CGCameraUpdate prologue mismatch (possibly altered by peer); continuing with caution skipped");
+        g_log.Write("CGCameraUpdate prologue mismatch; skipping camera hook");
+    }
+    if (!luaOk) {
+        g_log.Write("LuaDispatch prologue mismatch; skipping lua hook");
     }
 
     // Apply max_camera_distance float if changed
