@@ -28,21 +28,21 @@ struct Config {
     float bobFrequencyHz = 1.8f;     // [0.2, 4.0] Hz
 
     // [Smoothing]
-    float dampOffset = 10.0f;        // [0.5, 30.0] 1/s
-    float dampFov = 6.0f;            // [0.5, 30.0] 1/s
-    float dampZoom = 8.0f;           // [0.5, 30.0] 1/s
-    float snapEpsilon = 0.001f;      // [0.0001, 0.05]
+    float dampOffset = 7.5f;         // [0.5, 30.0] 1/s (buttery default)
+    float dampFov = 5.0f;            // [0.5, 30.0] 1/s
+    float dampZoom = 6.5f;           // [0.5, 30.0] 1/s
+    float snapEpsilon = 0.0002f;     // [0.00005, 0.05] (sub-pixel snap)
 
     // [SoulsCombat] (ported from jackke88/wow-souls, MIT/Apache-2.0)
     bool shakeEnabled = true;        // 1. Trauma^2 deterministic multi-sine hit shake
     float shakeScale = 0.65f;        // [0.0, 1.0]
     float shakeDecay = 2.5f;         // [0.2, 10.0] 1/s (gone in ~0.4s at 2.5)
     bool splitDampingEnabled = true; // 2. Split XZ / Y pivot damping + teleport snap
-    float followRateXZ = 25.0f;      // [1.0, 60.0] 1/s
-    float followRateZ = 9.0f;        // [1.0, 60.0] 1/s
+    float followRateXZ = 32.0f;      // [1.0, 60.0] 1/s (tight horizontal, zero rubberband)
+    float followRateZ = 14.0f;       // [1.0, 60.0] 1/s (smooth vertical over stairs/slopes)
     float followSnapDist = 10.0f;    // [2.0, 40.0] yd
     bool bossRigEnabled = true;      // 3. Target-size / boss rig ladder
-    float bossRigRate = 3.0f;        // [0.5, 15.0] 1/s
+    float bossRigRate = 2.5f;        // [0.5, 15.0] 1/s
     bool lockCapEnabled = true;      // 4. Rate-capped lock-on tracking
     float lockTrackRate = 10.0f;     // [0.5, 30.0] 1/s
     float lockYawSpeed = 3.1416f;    // [0.5, 8.0] rad/s

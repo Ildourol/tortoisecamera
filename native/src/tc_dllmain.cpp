@@ -119,6 +119,8 @@ struct RuntimeState {
     bool zoomActive = false;
     bool moving = false;
     float bobPhase = 0.0f;
+    float curSpeedNorm = 0.0f;       // smoothly ramped 0..1 for movement FOV & bob
+    float smoothDt = 0.016f;         // EMA-filtered frame delta (removes frame-time jitter)
 
     tc::TraumaShake shake;
     tc::SplitPivotDamping pivotDamp;
@@ -191,14 +193,18 @@ float ComputeFrameDt() {
         QueryPerformanceFrequency(&g_rt.qpcFreq);
         QueryPerformanceCounter(&g_rt.lastQpc);
         g_rt.qpcInit = (g_rt.qpcFreq.QuadPart > 0);
-        return 0.016f;
+        g_rt.smoothDt = 0.016f;
+        return g_rt.smoothDt;
     }
     LARGE_INTEGER now = {};
     QueryPerformanceCounter(&now);
-    double dt = static_cast<double>(now.QuadPart - g_rt.lastQpc.QuadPart) /
-                static_cast<double>(g_rt.qpcFreq.QuadPart);
+    const double rawD = static_cast<double>(now.QuadPart - g_rt.lastQpc.QuadPart) /
+                        static_cast<double>(g_rt.qpcFreq.QuadPart);
     g_rt.lastQpc = now;
-    return tc::ClampDt(static_cast<float>(dt));
+    // Clamp spikes (alt-tab/stutter) and apply gentle EMA filter to eliminate micro-chatter
+    const float rawDt = tc::Sanitize(static_cast<float>(rawD), 0.0005f, 0.05f, g_rt.smoothDt);
+    g_rt.smoothDt = g_rt.smoothDt + (rawDt - g_rt.smoothDt) * 0.25f;
+    return g_rt.smoothDt;
 }
 
 bool TryGetUnitWorldPos(const char* unitId, tc::Vec3& outPos) {
@@ -244,18 +250,22 @@ void ApplyCameraEffects(uint32_t camera, float dt) {
         g_rt.lastNativeFovRad = nativeFovRad;
         g_rt.lastNativeDist = nativeDist;
 
+        // Smoothly ramp movement intensity 0..1 so FOV boost & head-bob glide instead of popping
+        const float targetSpd = g_rt.moving ? 1.0f : 0.0f;
+        g_rt.curSpeedNorm = tc::ExpSmooth(g_rt.curSpeedNorm, targetSpd, 4.0f, dt, 0.0005f);
+
         // 1. Live FOV + dynamic movement FOV (always safe; UnitXP does not touch FOV)
         const bool wantFov = cfg.fovOverride || (std::fabs(g_rt.targetFovDeltaDeg) > 0.01f) ||
-                             (!cfg.reducedMotion && g_rt.moving && cfg.moveFovDeg > 0.01f);
+                             (!cfg.reducedMotion && g_rt.curSpeedNorm > 0.001f && cfg.moveFovDeg > 0.01f);
         if (wantFov) {
             const float baseDeg = cfg.fovOverride ? cfg.baseFovDeg : (nativeFovRad * tc::kRadToDeg);
             float targetDeg = tc::Sanitize(baseDeg + g_rt.targetFovDeltaDeg, 45.0f, 130.0f, baseDeg);
-            targetDeg = tc::ComputeTargetFovDeg(targetDeg, g_rt.moving ? 1.0f : 0.0f, cfg.moveFovDeg, cfg.reducedMotion);
+            targetDeg = tc::ComputeTargetFovDeg(targetDeg, g_rt.curSpeedNorm, cfg.moveFovDeg, cfg.reducedMotion);
             if (!g_rt.curFovInit) {
                 g_rt.curFovDeg = nativeFovRad * tc::kRadToDeg;
                 g_rt.curFovInit = true;
             }
-            g_rt.curFovDeg = tc::ExpSmooth(g_rt.curFovDeg, targetDeg, cfg.dampFov, dt, cfg.snapEpsilon);
+            g_rt.curFovDeg = tc::ExpSmooth(g_rt.curFovDeg, targetDeg, cfg.dampFov, dt, 0.005f);
             *fovPtr = tc::Sanitize(g_rt.curFovDeg * tc::kDegToRad, 0.785f, 2.35f, nativeFovRad);
         } else {
             g_rt.curFovInit = false;
@@ -295,12 +305,12 @@ void ApplyCameraEffects(uint32_t camera, float dt) {
             g_rt.pivotDamp.Reset();
         }
 
-        // 6. Head bobbing (safe additive Z oscillation; suppressed on reduced_motion)
+        // 6. Head bobbing (smoothly ramped Z oscillation; suppressed on reduced_motion)
         float bobZ = 0.0f;
-        if (cfg.bobEnabled && !cfg.reducedMotion && g_rt.moving && cfg.bobAmplitude > 0.0001f) {
+        if (cfg.bobEnabled && !cfg.reducedMotion && g_rt.curSpeedNorm > 0.001f && cfg.bobAmplitude > 0.0001f) {
             g_rt.bobPhase += tc::kTwoPi * cfg.bobFrequencyHz * dt;
             if (g_rt.bobPhase >= tc::kTwoPi) g_rt.bobPhase = std::fmod(g_rt.bobPhase, tc::kTwoPi);
-            bobZ = tc::ComputeBobZ(g_rt.bobPhase, cfg.bobAmplitude, true, false);
+            bobZ = tc::ComputeBobZ(g_rt.bobPhase, cfg.bobAmplitude * g_rt.curSpeedNorm, true, false);
         }
 
         // 7. ActionCam shoulder/vertical/pitch offsets (skip if respecting UnitXP_SP3.dll)
@@ -315,11 +325,11 @@ void ApplyCameraEffects(uint32_t camera, float dt) {
                 wantPitch = tc::SolveSightlinePitchBias(wantPitch, g_rt.targetDistYd, 0.55f, cfg.sightlineFloorDeg);
             }
 
-            // Rate-capped lock-on pitch tracking (jackke88/wow-souls #4)
+            // Rate-capped lock-on pitch tracking with sub-pixel epsilon (jackke88/wow-souls #4)
             if (cfg.lockCapEnabled) {
                 g_rt.curPitchRad = tc::RateCappedAngleStep(g_rt.curPitchRad, wantPitch, cfg.lockTrackRate, cfg.lockPitchSpeed, dt);
             } else {
-                g_rt.curPitchRad = tc::ExpSmoothAngle(g_rt.curPitchRad, wantPitch, cfg.dampOffset, dt, cfg.snapEpsilon);
+                g_rt.curPitchRad = tc::ExpSmoothAngle(g_rt.curPitchRad, wantPitch, cfg.dampOffset, dt, 0.0001f);
             }
 
             if (std::fabs(g_rt.curShoulderX) > 0.0001f) {
