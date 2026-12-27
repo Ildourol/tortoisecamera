@@ -1,0 +1,13 @@
+<Ui>
+  <Bindings>
+    <Binding name="TORTOISECAMERA_TOGGLE" header="TORTOISECAMERA" runOnUp="false">
+      TortoiseCamera_Toggle()
+    </Binding>
+    <Binding name="TORTOISECAMERA_DISABLE" runOnUp="false">
+      TortoiseCamera_EmergencyDisable()
+    </Binding>
+    <Binding name="TORTOISECAMERA_PANEL" runOnUp="false">
+      TortoiseCamera_OpenPanel()
+    </Binding>
+  </Bindings>
+</Ui>

@@ -1,0 +1,14 @@
+## Interface: 11200
+## Title: TortoiseCamera
+## Notes: Standalone, capability-gated camera framework for Turtle WoW 1.18.1 (build 7272). R1: stock-Lua policy core, settings, UI, zoom/yaw, diagnostics. Stock behaviour by default.
+## Author: TortoiseCamera project
+## Version: 0.1.0-r1
+## DefaultState: Enabled
+## SavedVariables: TortoiseCameraDB
+## OptionalDeps: UnitXP_SP3_Addon
+
+Core.lua
+Settings.lua
+Engine.lua
+Backend.lua
+UI.lua
