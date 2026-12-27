@@ -3,34 +3,39 @@
 Native, capability-gated camera enhancement (**`TortoiseCamera.dll` + `TortoiseCamera.ini` + Lua addon**) for **Turtle WoW 1.18.1 (build 7272)** — Interface `11200`, Lua 5.0.
 Coexists safely with `VanillaFixes`, `UnitXP_SP3`, `SuperWoW`, `Nampower`, `ComfyAtmosphere`, and existing client mods with instant reset, reduced-motion support, and a draggable minimap button.
 
-> **Status: `v0.2.0-r2` (Pre-release — first native DLL + addon build)**
+> **Status: `v0.3.0-r3` (Pre-release — Native DLL + 5 Souls Combat features + 5-tab UI)**
 > `TortoiseCamera.dll` is fingerprint-gated to `WoW.exe` SHA-256 `4cbd65ebf2f3f88dc1e52f76af783639b9dc17dda7314650d0ac3440a6b71ff1`.
 > On an unknown `WoW.exe` hash it logs the hash and skips all hooks cleanly without crashing.
 > Static checks and offline tests pass; live client testing on build 7272 is pending owner confirmation.
 
 ## Download & Install
 
-1. Download **`TortoiseCamera-v0.2.0-r2.zip`** from the [Releases page](https://github.com/Ildourol/tortoisecamera/releases).
+1. Download **`TortoiseCamera-v0.3.0-r3.zip`** from the [Releases page](https://github.com/Ildourol/tortoisecamera/releases).
 2. Copy **`TortoiseCamera.dll`** and **`TortoiseCamera.ini`** next to `WoW.exe`.
 3. Add `TortoiseCamera.dll` at the **end** of your **`dlls.txt`** (after `UnitXP_SP3.dll` / `SuperWoWhook.dll` / `comfyatmos.dll`).
 4. Extract **`TortoiseCamera/`** into `Interface/AddOns/` so that `Interface/AddOns/TortoiseCamera/TortoiseCamera.toc` exists.
 5. Launch via **`VanillaFixes.exe`** and enable **TortoiseCamera** on the AddOns screen.
 
-## Features (Round 1)
+## Features (Round 1 + Souls Combat)
 
-- **Native `TortoiseCamera.dll` (x86, MIT, static CRT, MinHook 1.3.4):**
+- **Native `TortoiseCamera.dll` (`v0.3.0-r3`, x86, MIT, static CRT, MinHook 1.3.4):**
   - SHA-256 executable fingerprint gate + x86 prologue verification + SEH `__try`/`__except` protection
   - **Live FOV override** (`45°–130°`) + **dynamic movement FOV** (`+0°..+18°`)
   - **Exact / absolute zoom target** (`1.0–50.0` yd) with smooth exponential damping + **max camera distance** config
   - **Live Action Camera:** shoulder horizontal (`-3.0..3.0` yd), vertical (`-1.5..3.0` yd), pitch bias (`-0.35..0.35` rad), subtle **head-bobbing** with `reduced_motion` cutoff
-  - **Chained `tc:*` Lua bridge** (shares `0x00517350` cleanly with `UnitXP_SP3.dll` — forwards all non-`tc:` calls untouched)
-  - **`respect_unitxp_offsets=true` default** in `TortoiseCamera.ini` so it won't fight `UnitXP_SP3.dll` on offsets while still providing live FOV, dynamic movement FOV, head-bob, and exact zoom
+  - **5 Souls Combat features** (ported clean-room from `jackke88/wow-souls`, MIT/Apache-2.0):
+    1. **Trauma² Combat Hit-Shake** (deterministic multi-sine, post-pose, zero RNG, triggered by combat hits/crits)
+    2. **Split XZ / Y Pivot Damping** (`25/s` horizontal, `9/s` vertical, `10 yd` teleport snap)
+    3. **Target-Size / Boss Rig Ladder** (smooth zoom-out for elites & world bosses)
+    4. **Rate-Capped Lock-On Tracking** (`π rad/s` yaw, `π/2 rad/s` pitch caps)
+    5. **Anti-Occlusion Sightline Pitch Solver** (keeps close melee targets visible past player capsule)
+  - Chained `tc:*` Lua bridge (shares `0x00517350` cleanly with `UnitXP_SP3.dll` — forwards all non-`tc:` calls untouched)
   - Crash-safe rotating log: `Logs\TortoiseCamera.log`
-- **Addon (`v0.2.0-r2`, Lua 5.0):**
-  - **Presets:** `Classic`, `ActionCam`, `Comfort` (reduced motion)
+- **Addon (`v0.3.0-r3`, Lua 5.0):**
+  - **5-Tab UI Panel:** `Presets` / `FOV & Zoom` / `ActionCam` / `Souls Combat` / `Diagnostics`
+  - **4 Presets:** `Classic`, `ActionCam`, `Souls Combat`, `Comfort` (reduced motion)
   - **Situational profiles:** `DEFAULT`, `COMBAT`, `DIALOGUE` (`0.15s` close grace, combat/death/logout restore), `DEAD`
   - **Draggable minimap button** with custom emblem icon (`Media/Icon.tga`)
-  - **Full UI panel** with FOV, Shoulder X, Vertical Z, Zoom step, Zoom smoothing sliders, Swap Shoulder, Head-Bob, Dialogue Cam, Reduced Motion, and Save to INI buttons
 
 ## Minimap Button
 

@@ -1,5 +1,5 @@
 #pragma once
-// TortoiseCamera INI configuration schema & defaults (MIT)
+// TortoiseCamera INI configuration schema & defaults (MIT, v0.3.0-r3)
 
 #include <string>
 
@@ -13,38 +13,45 @@ struct Config {
     bool instantRestore = true;
 
     // [Offsets]
-    float shoulderX = 0.0f;       // [-3.0, 3.0] yd (0.0 classic safe default)
-    float verticalZ = 0.0f;       // [-1.5, 3.0] yd
-    float pitchBiasRad = 0.0f;    // [-0.35, 0.35] rad
-    float baseFovDeg = 100.0f;    // [45.0, 130.0] deg (applied when fovOverride=true)
-    bool fovOverride = false;     // keep client's current FOV unless user enables override
-    float zoomTarget = 12.0f;     // [1.0, 50.0] yd (used when Lua drives exact zoom)
+    float shoulderX = 0.0f;          // [-3.0, 3.0] yd
+    float verticalZ = 0.0f;          // [-1.5, 3.0] yd
+    float pitchBiasRad = 0.0f;       // [-0.35, 0.35] rad
+    bool fovOverride = false;
+    float baseFovDeg = 100.0f;       // [45.0, 130.0] deg
+    float zoomTarget = 12.0f;        // [1.0, 50.0] yd
     float maxCameraDistance = 50.0f; // [15.0, 120.0] yd
 
     // [Motion]
-    float moveFovDeg = 6.0f;      // [0.0, 18.0] deg additive on movement
+    float moveFovDeg = 6.0f;         // [0.0, 18.0] deg
     bool bobEnabled = false;
-    float bobAmplitude = 0.04f;   // [0.0, 0.25] yd
-    float bobFrequencyHz = 1.8f;  // [0.2, 4.0] Hz
+    float bobAmplitude = 0.04f;      // [0.0, 0.25] yd
+    float bobFrequencyHz = 1.8f;     // [0.2, 4.0] Hz
 
     // [Smoothing]
-    float dampOffset = 10.0f;     // [0.5, 30.0] 1/s
-    float dampFov = 6.0f;         // [0.5, 30.0] 1/s
-    float dampZoom = 8.0f;        // [0.5, 30.0] 1/s
-    float snapEpsilon = 0.001f;   // [0.0001, 0.05]
+    float dampOffset = 10.0f;        // [0.5, 30.0] 1/s
+    float dampFov = 6.0f;            // [0.5, 30.0] 1/s
+    float dampZoom = 8.0f;           // [0.5, 30.0] 1/s
+    float snapEpsilon = 0.001f;      // [0.0001, 0.05]
 
-    // [TargetLock]
-    bool targetLockEnabled = false;
-    float enemyYawStrength = 0.35f;
-    float enemyPitchStrength = 0.25f;
-    float interactYawStrength = 0.20f;
-    float interactPitchStrength = 0.15f;
-    float minDistance = 2.0f;
-    float maxDistance = 40.0f;
-    float mouseTimeoutSec = 0.35f;
+    // [SoulsCombat] (ported from jackke88/wow-souls, MIT/Apache-2.0)
+    bool shakeEnabled = true;        // 1. Trauma^2 deterministic multi-sine hit shake
+    float shakeScale = 0.65f;        // [0.0, 1.0]
+    float shakeDecay = 2.5f;         // [0.2, 10.0] 1/s (gone in ~0.4s at 2.5)
+    bool splitDampingEnabled = true; // 2. Split XZ / Y pivot damping + teleport snap
+    float followRateXZ = 25.0f;      // [1.0, 60.0] 1/s
+    float followRateZ = 9.0f;        // [1.0, 60.0] 1/s
+    float followSnapDist = 10.0f;    // [2.0, 40.0] yd
+    bool bossRigEnabled = true;      // 3. Target-size / boss rig ladder
+    float bossRigRate = 3.0f;        // [0.5, 15.0] 1/s
+    bool lockCapEnabled = true;      // 4. Rate-capped lock-on tracking
+    float lockTrackRate = 10.0f;     // [0.5, 30.0] 1/s
+    float lockYawSpeed = 3.1416f;    // [0.5, 8.0] rad/s
+    float lockPitchSpeed = 1.5708f;  // [0.5, 6.0] rad/s
+    bool sightlineEnabled = true;    // 5. Anti-occlusion sightline pitch solver
+    float sightlineFloorDeg = -55.0f;// [-70.0, -15.0] deg
 
     // [Compatibility]
-    bool respectUnitXPOffsets = true; // avoid double-shifting if UnitXP_SP3.dll is mapped
+    bool respectUnitXPOffsets = true;
 };
 
 bool LoadConfigFromIni(const wchar_t* iniPath, Config& cfg);

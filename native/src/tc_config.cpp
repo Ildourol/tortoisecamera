@@ -76,19 +76,25 @@ bool LoadConfigFromIni(const wchar_t* iniPath, Config& cfg) {
     cfg.dampZoom = ReadFloat(iniPath, L"Smoothing", L"damp_zoom", cfg.dampZoom, 0.5f, 30.0f);
     cfg.snapEpsilon = ReadFloat(iniPath, L"Smoothing", L"snap_epsilon", cfg.snapEpsilon, 0.0001f, 0.05f);
 
-    // [TargetLock]
-    cfg.targetLockEnabled = ReadBool(iniPath, L"TargetLock", L"enabled", cfg.targetLockEnabled);
-    cfg.enemyYawStrength = ReadFloat(iniPath, L"TargetLock", L"enemy_yaw_strength", cfg.enemyYawStrength, 0.0f, 1.0f);
-    cfg.enemyPitchStrength = ReadFloat(iniPath, L"TargetLock", L"enemy_pitch_strength", cfg.enemyPitchStrength, 0.0f, 1.0f);
-    cfg.interactYawStrength = ReadFloat(iniPath, L"TargetLock", L"interact_yaw_strength", cfg.interactYawStrength, 0.0f, 1.0f);
-    cfg.interactPitchStrength = ReadFloat(iniPath, L"TargetLock", L"interact_pitch_strength", cfg.interactPitchStrength, 0.0f, 1.0f);
-    cfg.minDistance = ReadFloat(iniPath, L"TargetLock", L"min_distance", cfg.minDistance, 0.0f, 50.0f);
-    cfg.maxDistance = ReadFloat(iniPath, L"TargetLock", L"max_distance", cfg.maxDistance, 1.0f, 100.0f);
-    cfg.mouseTimeoutSec = ReadFloat(iniPath, L"TargetLock", L"mouse_timeout_s", cfg.mouseTimeoutSec, 0.0f, 3.0f);
+    // [SoulsCombat]
+    cfg.shakeEnabled = ReadBool(iniPath, L"SoulsCombat", L"shake_enabled", cfg.shakeEnabled);
+    cfg.shakeScale = ReadFloat(iniPath, L"SoulsCombat", L"shake_scale", cfg.shakeScale, 0.0f, 1.0f);
+    cfg.shakeDecay = ReadFloat(iniPath, L"SoulsCombat", L"shake_decay", cfg.shakeDecay, 0.2f, 10.0f);
+    cfg.splitDampingEnabled = ReadBool(iniPath, L"SoulsCombat", L"split_damping_enabled", cfg.splitDampingEnabled);
+    cfg.followRateXZ = ReadFloat(iniPath, L"SoulsCombat", L"follow_rate_xz", cfg.followRateXZ, 1.0f, 60.0f);
+    cfg.followRateZ = ReadFloat(iniPath, L"SoulsCombat", L"follow_rate_z", cfg.followRateZ, 1.0f, 60.0f);
+    cfg.followSnapDist = ReadFloat(iniPath, L"SoulsCombat", L"follow_snap_dist", cfg.followSnapDist, 2.0f, 40.0f);
+    cfg.bossRigEnabled = ReadBool(iniPath, L"SoulsCombat", L"boss_rig_enabled", cfg.bossRigEnabled);
+    cfg.bossRigRate = ReadFloat(iniPath, L"SoulsCombat", L"boss_rig_rate", cfg.bossRigRate, 0.5f, 15.0f);
+    cfg.lockCapEnabled = ReadBool(iniPath, L"SoulsCombat", L"lock_cap_enabled", cfg.lockCapEnabled);
+    cfg.lockTrackRate = ReadFloat(iniPath, L"SoulsCombat", L"lock_track_rate", cfg.lockTrackRate, 0.5f, 30.0f);
+    cfg.lockYawSpeed = ReadFloat(iniPath, L"SoulsCombat", L"lock_yaw_speed", cfg.lockYawSpeed, 0.5f, 8.0f);
+    cfg.lockPitchSpeed = ReadFloat(iniPath, L"SoulsCombat", L"lock_pitch_speed", cfg.lockPitchSpeed, 0.5f, 6.0f);
+    cfg.sightlineEnabled = ReadBool(iniPath, L"SoulsCombat", L"sightline_enabled", cfg.sightlineEnabled);
+    cfg.sightlineFloorDeg = ReadFloat(iniPath, L"SoulsCombat", L"sightline_floor_deg", cfg.sightlineFloorDeg, -70.0f, -15.0f);
 
     // [Compatibility]
     cfg.respectUnitXPOffsets = ReadBool(iniPath, L"Compatibility", L"respect_unitxp_offsets", cfg.respectUnitXPOffsets);
-
     return true;
 }
 

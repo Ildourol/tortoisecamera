@@ -4,7 +4,7 @@
 if type(TortoiseCamera) ~= "table" then TortoiseCamera = {} end
 local TC = TortoiseCamera
 
-TC.VERSION = "0.2.0-r2"
+TC.VERSION = "0.3.0-r3"
 TC.ADDON = "TortoiseCamera"
 TC.SCHEMA_VERSION = 1
 
@@ -118,6 +118,11 @@ function TC:RegisterEvents()
     "MERCHANT_CLOSED",
     "TAXIMAP_OPENED",
     "TAXIMAP_CLOSED",
+    "PLAYER_TARGET_CHANGED",
+    "CHAT_MSG_COMBAT_SELF_HITS",
+    "CHAT_MSG_SPELL_SELF_DAMAGE",
+    "CHAT_MSG_COMBAT_CREATURE_VS_SELF_HITS",
+    "CHAT_MSG_SPELL_CREATURE_VS_SELF_DAMAGE",
     "VARIABLES_LOADED",
   }
   local i
@@ -160,6 +165,36 @@ function TC:OnEvent(event, arg1)
   end
   if event == "PLAYER_DEAD" then
     if TC.Engine and TC.Engine.ClearDialogueImmediate then TC.Engine:ClearDialogueImmediate() end
+    return
+  end
+  -- Target-size / boss rig ladder (jackke88/wow-souls #3)
+  if event == "PLAYER_TARGET_CHANGED" then
+    if TC.Backend and TC.Backend.caps.nativeDll and TC.Settings and TC.Settings:Get("souls.bossRigEnabled") then
+      local h = 1.8
+      if UnitExists and UnitExists("target") and UnitClassification then
+        local ok, cls = pcall(UnitClassification, "target")
+        if ok then
+          if cls == "worldboss" then h = 6.0
+          elseif cls == "rareelite" or cls == "elite" then h = 3.5 end
+        end
+      end
+      TC.Backend:SetNative("target_height_m", h)
+    end
+    return
+  end
+  -- Trauma^2 combat hit shake (jackke88/wow-souls #1)
+  if event == "CHAT_MSG_COMBAT_SELF_HITS" or event == "CHAT_MSG_SPELL_SELF_DAMAGE" then
+    if TC.state.enabled and TC.Backend and TC.Backend.TriggerShake then
+      local isCrit = (arg1 and string.find(string.lower(tostring(arg1)), "crit", 1, true) ~= nil)
+      TC.Backend:TriggerShake(isCrit and 0.40 or 0.18)
+    end
+    return
+  end
+  if event == "CHAT_MSG_COMBAT_CREATURE_VS_SELF_HITS" or event == "CHAT_MSG_SPELL_CREATURE_VS_SELF_DAMAGE" then
+    if TC.state.enabled and TC.Backend and TC.Backend.TriggerShake then
+      local isCrit = (arg1 and string.find(string.lower(tostring(arg1)), "crit", 1, true) ~= nil)
+      TC.Backend:TriggerShake(isCrit and 0.85 or 0.40)
+    end
     return
   end
   -- Dialogue open/close events (0.15s close grace in Engine)
@@ -257,7 +292,7 @@ function TC:HandleCommand(msg)
   local rest = c2 or ""
 
   if cmd == "" or cmd == "help" then
-    TC:Print("commands: /tc panel | on | off | disable | reset | preset classic|actioncam|comfort | swap | fov <45-130|off> | zoom <1-50|off> | saveini | status | diag | trace on|off | export | import <text>")
+    TC:Print("commands: /tc panel | on | off | disable | reset | preset classic|actioncam|souls|comfort | swap | shake [0.1-1.0] | fov <45-130|off> | zoom <1-50|off> | saveini | status | diag | trace on|off | export | import <text>")
     return
   end
   if cmd == "panel" or cmd == "config" or cmd == "options" then
@@ -321,6 +356,13 @@ function TC:HandleCommand(msg)
     else TC:Print("saveini requires TortoiseCamera.dll.") end
     return
   end
+  if cmd == "shake" then
+    local n = tonumber(rest) or 0.65
+    local t = TC.Backend and TC.Backend:TriggerShake(n)
+    if t then TC:Print("hit shake triggered (trauma=" .. string.format("%.2f", t) .. ")")
+    else TC:Print("shake skipped (requires TortoiseCamera.dll, shake enabled, reduced motion off)") end
+    return
+  end
   if cmd == "trace" then
     if rest == "on" then TC.state.trace = true; TC:Print("trace on.")
     elseif rest == "off" then TC.state.trace = false; TC:Print("trace off.")
@@ -328,7 +370,7 @@ function TC:HandleCommand(msg)
     return
   end
   if cmd == "preset" then
-    if rest == "" then TC:Print("presets: classic | actioncam | comfort"); return end
+    if rest == "" then TC:Print("presets: classic | actioncam | souls | comfort"); return end
     local ok, err = TC.Settings:ApplyPreset(rest)
     if ok then TC:Print("preset applied: " .. rest) else TC:Print("preset error: " .. tostring(err)) end
     return

@@ -16,6 +16,11 @@ B.caps = {
   nativeZoom = false,
   nativeActionCam = false,
   nativeBob = false,
+  nativeShake = false,
+  nativeSplitDamp = false,
+  nativeBossRig = false,
+  nativeLockCap = false,
+  nativeSightline = false,
   unitxp = false,
   unitxpVersion = nil,
   superwow = false,
@@ -67,6 +72,11 @@ function B:Discover()
         B.caps.nativeZoom = (string.find(caps, "zoom=1", 1, true) ~= nil)
         B.caps.nativeActionCam = (string.find(caps, "actioncam=1", 1, true) ~= nil)
         B.caps.nativeBob = (string.find(caps, "bob=1", 1, true) ~= nil)
+        B.caps.nativeShake = (string.find(caps, "shake=1", 1, true) ~= nil)
+        B.caps.nativeSplitDamp = (string.find(caps, "splitdamp=1", 1, true) ~= nil)
+        B.caps.nativeBossRig = (string.find(caps, "bossrig=1", 1, true) ~= nil)
+        B.caps.nativeLockCap = (string.find(caps, "lockcap=1", 1, true) ~= nil)
+        B.caps.nativeSightline = (string.find(caps, "sightline=1", 1, true) ~= nil)
       end
     end
   end
@@ -127,6 +137,16 @@ function B:SaveIni()
   return ok and res and true or false
 end
 
+function B:TriggerShake(amount)
+  if not B.caps.nativeDll then return nil end
+  if TC.Settings and (TC.Settings:Get("souls.shakeEnabled") == false or TC.Settings:Get("motion.reducedMotion") == true) then
+    return nil
+  end
+  local ok, res = B:NativeCall("tc:shake", amount or 0.45)
+  if ok then return res end
+  return nil
+end
+
 function B:SyncAllFromSettings()
   if not B.caps.nativeDll or not TC.Settings then return end
   local S = TC.Settings
@@ -141,6 +161,19 @@ function B:SyncAllFromSettings()
   B:SetNative("pitch_bias_rad", S:Get("native.pitchBiasRad"))
   B:SetNative("bob_enabled", S:Get("native.bobEnabled"))
   B:SetNative("bob_amplitude", S:Get("native.bobAmplitude"))
+  -- Souls Combat
+  B:SetNative("shake_enabled", S:Get("souls.shakeEnabled"))
+  B:SetNative("shake_scale", S:Get("souls.shakeScale"))
+  B:SetNative("shake_decay", S:Get("souls.shakeDecay"))
+  B:SetNative("split_damping_enabled", S:Get("souls.splitDamping"))
+  B:SetNative("follow_rate_xz", S:Get("souls.followRateXZ"))
+  B:SetNative("follow_rate_z", S:Get("souls.followRateZ"))
+  B:SetNative("boss_rig_enabled", S:Get("souls.bossRigEnabled"))
+  B:SetNative("boss_rig_rate", S:Get("souls.bossRigRate"))
+  B:SetNative("lock_cap_enabled", S:Get("souls.lockCapEnabled"))
+  B:SetNative("lock_track_rate", S:Get("souls.lockTrackRate"))
+  B:SetNative("sightline_enabled", S:Get("souls.sightlineEnabled"))
+  B:SetNative("sightline_floor_deg", S:Get("souls.sightlineFloorDeg"))
 end
 
 function B:Capability(prop)

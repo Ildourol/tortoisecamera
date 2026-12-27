@@ -15,10 +15,11 @@
 #include "tc_logger.h"
 #include "tc_math.h"
 #include "tc_sha256.h"
+#include "tc_souls.h"
 
 namespace {
 
-constexpr const char* kVersion = "0.2.0-r2";
+constexpr const char* kVersion = "0.3.0-r3";
 constexpr const char* kAllowedSha256_7272 = "4cbd65ebf2f3f88dc1e52f76af783639b9dc17dda7314650d0ac3440a6b71ff1";
 
 // WoW 1.12.1 / 1.18.1 (build 7272) base VAs (verified against WoW.exe bytes on disk)
@@ -106,9 +107,15 @@ struct RuntimeState {
     bool curZoomInit = false;
 
     float targetFovDeltaDeg = 0.0f;
+    float targetHeightM = 1.8f;
+    float targetDistYd = 10.0f;
     bool zoomActive = false;
     bool moving = false;
     float bobPhase = 0.0f;
+
+    tc::TraumaShake shake;
+    tc::SplitPivotDamping pivotDamp;
+    tc::BossRigLadder bossRig;
 
     float lastNativeFovRad = 0.0f;
     float lastNativeDist = 0.0f;
@@ -219,9 +226,19 @@ void ApplyCameraEffects(uint32_t camera, float dt) {
             g_rt.curFovInit = false;
         }
 
-        // 2. Exact / absolute zoom target (UnitXP does not provide a zoom setter)
-        if (g_rt.zoomActive) {
-            const float targetZoom = tc::Sanitize(cfg.zoomTarget, 1.0f, cfg.maxCameraDistance, nativeDist);
+        // 2. Boss rig ladder distance bonus (jackke88/wow-souls #3)
+        float rigDistBonus = 0.0f;
+        float rigPitchBonus = 0.0f;
+        if (cfg.bossRigEnabled) {
+            g_rt.bossRig.Step(g_rt.targetHeightM, dt, cfg.bossRigRate, rigDistBonus, rigPitchBonus);
+        } else {
+            g_rt.bossRig.Reset();
+        }
+
+        // 3. Exact / absolute zoom target (+ boss rig zoom-out)
+        if (g_rt.zoomActive || rigDistBonus > 0.01f) {
+            const float baseZoom = g_rt.zoomActive ? cfg.zoomTarget : nativeDist;
+            const float targetZoom = tc::Sanitize(baseZoom + rigDistBonus, 1.0f, cfg.maxCameraDistance, nativeDist);
             if (!g_rt.curZoomInit) {
                 g_rt.curZoom = nativeDist;
                 g_rt.curZoomInit = true;
@@ -233,10 +250,17 @@ void ApplyCameraEffects(uint32_t camera, float dt) {
             g_rt.curZoomInit = false;
         }
 
-        // 3. First-person guard for positional offsets
+        // 4. First-person guard for positional offsets
         if (nativeDist < 0.5f) return;
 
-        // 4. Head bobbing (safe additive Z oscillation; suppressed on reduced_motion)
+        // 5. Split XZ / Y pivot damping + teleport snap (jackke88/wow-souls #2)
+        if (cfg.splitDampingEnabled) {
+            *pos = g_rt.pivotDamp.Update(*pos, dt, cfg.followRateXZ, cfg.followRateZ, cfg.followSnapDist);
+        } else {
+            g_rt.pivotDamp.Reset();
+        }
+
+        // 6. Head bobbing (safe additive Z oscillation; suppressed on reduced_motion)
         float bobZ = 0.0f;
         if (cfg.bobEnabled && !cfg.reducedMotion && g_rt.moving && cfg.bobAmplitude > 0.0001f) {
             g_rt.bobPhase += tc::kTwoPi * cfg.bobFrequencyHz * dt;
@@ -244,12 +268,24 @@ void ApplyCameraEffects(uint32_t camera, float dt) {
             bobZ = tc::ComputeBobZ(g_rt.bobPhase, cfg.bobAmplitude, true, false);
         }
 
-        // 5. ActionCam shoulder/vertical/pitch offsets (skip if respecting UnitXP_SP3.dll)
+        // 7. ActionCam shoulder/vertical/pitch offsets (skip if respecting UnitXP_SP3.dll)
         const bool skipOffsets = g_hasUnitXP && cfg.respectUnitXPOffsets;
         if (!skipOffsets) {
             g_rt.curShoulderX = tc::ExpSmooth(g_rt.curShoulderX, cfg.shoulderX, cfg.dampOffset, dt, cfg.snapEpsilon);
             g_rt.curVerticalZ = tc::ExpSmooth(g_rt.curVerticalZ, cfg.verticalZ, cfg.dampOffset, dt, cfg.snapEpsilon);
-            g_rt.curPitchRad = tc::ExpSmoothAngle(g_rt.curPitchRad, cfg.pitchBiasRad, cfg.dampOffset, dt, cfg.snapEpsilon);
+
+            // Sightline anti-occlusion pitch solver (jackke88/wow-souls #5)
+            float wantPitch = cfg.pitchBiasRad + rigPitchBonus;
+            if (cfg.sightlineEnabled) {
+                wantPitch = tc::SolveSightlinePitchBias(wantPitch, g_rt.targetDistYd, 0.55f, cfg.sightlineFloorDeg);
+            }
+
+            // Rate-capped lock-on pitch tracking (jackke88/wow-souls #4)
+            if (cfg.lockCapEnabled) {
+                g_rt.curPitchRad = tc::RateCappedAngleStep(g_rt.curPitchRad, wantPitch, cfg.lockTrackRate, cfg.lockPitchSpeed, dt);
+            } else {
+                g_rt.curPitchRad = tc::ExpSmoothAngle(g_rt.curPitchRad, wantPitch, cfg.dampOffset, dt, cfg.snapEpsilon);
+            }
 
             if (std::fabs(g_rt.curShoulderX) > 0.0001f) {
                 pos->x += right->x * g_rt.curShoulderX;
@@ -273,6 +309,29 @@ void ApplyCameraEffects(uint32_t camera, float dt) {
 
         if (std::fabs(bobZ) > 0.0001f) {
             pos->z += bobZ;
+        }
+
+        // 8. Trauma^2 deterministic multi-sine combat shake (jackke88/wow-souls #1)
+        // Applied strictly AFTER pose/tracking so shake never feeds back into smoothing!
+        const tc::ShakeOutput sh = g_rt.shake.Step(dt, cfg.shakeDecay, cfg.shakeScale, !cfg.shakeEnabled || cfg.reducedMotion);
+        if (std::fabs(sh.shiftX) > 0.00001f || std::fabs(sh.shiftY) > 0.00001f) {
+            pos->x += right->x * sh.shiftX + up->x * sh.shiftY;
+            pos->y += right->y * sh.shiftX + up->y * sh.shiftY;
+            pos->z += right->z * sh.shiftX + up->z * sh.shiftY;
+        }
+        if (std::fabs(sh.yawRad) > 0.00001f || std::fabs(sh.pitchRad) > 0.00001f) {
+            tc::Vec3 sFwd = {
+                fwd->x + right->x * sh.yawRad + up->x * sh.pitchRad,
+                fwd->y + right->y * sh.yawRad + up->y * sh.pitchRad,
+                fwd->z + right->z * sh.yawRad + up->z * sh.pitchRad
+            };
+            sFwd = tc::VecNormalize(sFwd, *fwd);
+            const tc::Vec3 worldUp = { 0.0f, 0.0f, 1.0f };
+            tc::Vec3 sRight = tc::VecNormalize(tc::VecCross(sFwd, worldUp), *right);
+            tc::Vec3 sUp = tc::VecNormalize(tc::VecCross(sRight, sFwd), *up);
+            *fwd = sFwd;
+            *right = sRight;
+            *up = sUp;
         }
     } __except (EXCEPTION_EXECUTE_HANDLER) {
         // Never crash the game client on transient/invalid camera state.
@@ -304,6 +363,11 @@ bool HandleLuaSet(const char* key, void* L, int top) {
     if (std::strcmp(key, "bob_enabled") == 0) { g_cfg.bobEnabled = bval; return true; }
     if (std::strcmp(key, "moving") == 0) { g_rt.moving = bval; return true; }
     if (std::strcmp(key, "respect_unitxp_offsets") == 0) { g_cfg.respectUnitXPOffsets = bval; return true; }
+    if (std::strcmp(key, "shake_enabled") == 0) { g_cfg.shakeEnabled = bval; return true; }
+    if (std::strcmp(key, "split_damping_enabled") == 0) { g_cfg.splitDampingEnabled = bval; return true; }
+    if (std::strcmp(key, "boss_rig_enabled") == 0) { g_cfg.bossRigEnabled = bval; return true; }
+    if (std::strcmp(key, "lock_cap_enabled") == 0) { g_cfg.lockCapEnabled = bval; return true; }
+    if (std::strcmp(key, "sightline_enabled") == 0) { g_cfg.sightlineEnabled = bval; return true; }
 
     if (!hasNum || !std::isfinite(num)) return false;
 
@@ -319,6 +383,19 @@ bool HandleLuaSet(const char* key, void* L, int top) {
     if (std::strcmp(key, "damp_offset") == 0) { g_cfg.dampOffset = tc::Sanitize(num, 0.5f, 30.0f, g_cfg.dampOffset); return true; }
     if (std::strcmp(key, "damp_fov") == 0) { g_cfg.dampFov = tc::Sanitize(num, 0.5f, 30.0f, g_cfg.dampFov); return true; }
     if (std::strcmp(key, "damp_zoom") == 0) { g_cfg.dampZoom = tc::Sanitize(num, 0.5f, 30.0f, g_cfg.dampZoom); return true; }
+    // Souls combat setters
+    if (std::strcmp(key, "shake_scale") == 0) { g_cfg.shakeScale = tc::Sanitize(num, 0.0f, 1.0f, g_cfg.shakeScale); return true; }
+    if (std::strcmp(key, "shake_decay") == 0) { g_cfg.shakeDecay = tc::Sanitize(num, 0.2f, 10.0f, g_cfg.shakeDecay); return true; }
+    if (std::strcmp(key, "follow_rate_xz") == 0) { g_cfg.followRateXZ = tc::Sanitize(num, 1.0f, 60.0f, g_cfg.followRateXZ); return true; }
+    if (std::strcmp(key, "follow_rate_z") == 0) { g_cfg.followRateZ = tc::Sanitize(num, 1.0f, 60.0f, g_cfg.followRateZ); return true; }
+    if (std::strcmp(key, "follow_snap_dist") == 0) { g_cfg.followSnapDist = tc::Sanitize(num, 2.0f, 40.0f, g_cfg.followSnapDist); return true; }
+    if (std::strcmp(key, "boss_rig_rate") == 0) { g_cfg.bossRigRate = tc::Sanitize(num, 0.5f, 15.0f, g_cfg.bossRigRate); return true; }
+    if (std::strcmp(key, "target_height_m") == 0) { g_rt.targetHeightM = tc::Sanitize(num, 1.0f, 12.0f, 1.8f); return true; }
+    if (std::strcmp(key, "target_dist_yd") == 0) { g_rt.targetDistYd = tc::Sanitize(num, 0.5f, 80.0f, 10.0f); return true; }
+    if (std::strcmp(key, "lock_track_rate") == 0) { g_cfg.lockTrackRate = tc::Sanitize(num, 0.5f, 30.0f, g_cfg.lockTrackRate); return true; }
+    if (std::strcmp(key, "lock_yaw_speed") == 0) { g_cfg.lockYawSpeed = tc::Sanitize(num, 0.5f, 8.0f, g_cfg.lockYawSpeed); return true; }
+    if (std::strcmp(key, "lock_pitch_speed") == 0) { g_cfg.lockPitchSpeed = tc::Sanitize(num, 0.5f, 6.0f, g_cfg.lockPitchSpeed); return true; }
+    if (std::strcmp(key, "sightline_floor_deg") == 0) { g_cfg.sightlineFloorDeg = tc::Sanitize(num, -70.0f, -15.0f, g_cfg.sightlineFloorDeg); return true; }
     return false;
 }
 
@@ -343,6 +420,21 @@ void SaveCoreSettingsToIni() {
     swprintf_s(buf, L"%.3f", g_cfg.bobAmplitude);
     tc::SaveKeyToIni(g_iniPath, L"Motion", L"bob_amplitude", buf);
     tc::SaveKeyToIni(g_iniPath, L"Compatibility", L"respect_unitxp_offsets", g_cfg.respectUnitXPOffsets ? L"true" : L"false");
+    tc::SaveKeyToIni(g_iniPath, L"SoulsCombat", L"shake_enabled", g_cfg.shakeEnabled ? L"true" : L"false");
+    swprintf_s(buf, L"%.2f", g_cfg.shakeScale);
+    tc::SaveKeyToIni(g_iniPath, L"SoulsCombat", L"shake_scale", buf);
+    swprintf_s(buf, L"%.2f", g_cfg.shakeDecay);
+    tc::SaveKeyToIni(g_iniPath, L"SoulsCombat", L"shake_decay", buf);
+    tc::SaveKeyToIni(g_iniPath, L"SoulsCombat", L"split_damping_enabled", g_cfg.splitDampingEnabled ? L"true" : L"false");
+    swprintf_s(buf, L"%.1f", g_cfg.followRateXZ);
+    tc::SaveKeyToIni(g_iniPath, L"SoulsCombat", L"follow_rate_xz", buf);
+    swprintf_s(buf, L"%.1f", g_cfg.followRateZ);
+    tc::SaveKeyToIni(g_iniPath, L"SoulsCombat", L"follow_rate_z", buf);
+    tc::SaveKeyToIni(g_iniPath, L"SoulsCombat", L"boss_rig_enabled", g_cfg.bossRigEnabled ? L"true" : L"false");
+    tc::SaveKeyToIni(g_iniPath, L"SoulsCombat", L"lock_cap_enabled", g_cfg.lockCapEnabled ? L"true" : L"false");
+    tc::SaveKeyToIni(g_iniPath, L"SoulsCombat", L"sightline_enabled", g_cfg.sightlineEnabled ? L"true" : L"false");
+    swprintf_s(buf, L"%.1f", g_cfg.sightlineFloorDeg);
+    tc::SaveKeyToIni(g_iniPath, L"SoulsCombat", L"sightline_floor_deg", buf);
 }
 
 // Chained hook on UnitXP Lua dispatcher (0x00517350).
@@ -362,13 +454,24 @@ int __fastcall Hook_LuaDispatch(void* L) {
                     return 1;
                 }
                 if (std::strcmp(sub, "caps") == 0) {
-                    char buf[160] = {};
-                    sprintf_s(buf, "fov=1;zoom=1;actioncam=%d;bob=1;unitxp=%d;respect_unitxp=%d",
+                    char buf[220] = {};
+                    sprintf_s(buf, "fov=1;zoom=1;actioncam=%d;bob=1;shake=1;splitdamp=1;bossrig=1;lockcap=1;sightline=1;unitxp=%d;respect_unitxp=%d",
                               (g_hasUnitXP && g_cfg.respectUnitXPOffsets) ? 0 : 1,
                               g_hasUnitXP ? 1 : 0,
                               g_cfg.respectUnitXPOffsets ? 1 : 0);
                     LeaveCriticalSection(&g_stateLock);
                     p_lua_pushstring(L, buf);
+                    return 1;
+                }
+                if (std::strcmp(sub, "shake") == 0) {
+                    float amt = 0.45f;
+                    if (top >= 2 && p_lua_isnumber(L, 2)) {
+                        amt = tc::Sanitize(static_cast<float>(p_lua_tonumber(L, 2)), 0.0f, 1.0f, 0.45f);
+                    }
+                    g_rt.shake.Add(amt);
+                    const float curT = g_rt.shake.trauma;
+                    LeaveCriticalSection(&g_stateLock);
+                    p_lua_pushnumber(L, curT);
                     return 1;
                 }
                 if (std::strcmp(sub, "status") == 0) {
@@ -438,6 +541,10 @@ int __fastcall Hook_LuaDispatch(void* L) {
                     g_rt.curPitchRad = 0.0f;
                     g_rt.curFovInit = false;
                     g_rt.curZoomInit = false;
+                    g_rt.targetHeightM = 1.8f;
+                    g_rt.shake.Clear();
+                    g_rt.pivotDamp.Reset();
+                    g_rt.bossRig.Reset();
                     LeaveCriticalSection(&g_stateLock);
                     p_lua_pushboolean(L, 1);
                     return 1;

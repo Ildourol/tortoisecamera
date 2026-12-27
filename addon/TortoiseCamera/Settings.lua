@@ -15,7 +15,7 @@ S.MAX_IMPORT_KEYS = 200
 -- key = { kind = "bool"|"number"|"enum", default = ..., min = ..., max = ..., values = {...} }
 S.SCHEMA = {
   enabled = { kind = "bool", default = false },
-  preset = { kind = "enum", default = "classic", values = { classic = true, actioncam = true, comfort = true } },
+  preset = { kind = "enum", default = "classic", values = { classic = true, actioncam = true, souls = true, comfort = true } },
   backend = { kind = "enum", default = "auto", values = { auto = true, stock = true, native = true } },
   ["zoom.step"] = { kind = "number", default = 1.0, min = 0.25, max = 5.0 },
   ["zoom.smoothTauSec"] = { kind = "number", default = 0.12, min = 0.02, max = 1.0 },
@@ -38,6 +38,19 @@ S.SCHEMA = {
   ["native.bobAmplitude"] = { kind = "number", default = 0.04, min = 0.0, max = 0.25 },
   ["native.dialogueEnabled"] = { kind = "bool", default = true },
   ["native.respectUnitXP"] = { kind = "bool", default = true },
+  -- Souls Combat (jackke88/wow-souls, MIT/Apache-2.0)
+  ["souls.shakeEnabled"] = { kind = "bool", default = true },
+  ["souls.shakeScale"] = { kind = "number", default = 0.65, min = 0.0, max = 1.0 },
+  ["souls.shakeDecay"] = { kind = "number", default = 2.5, min = 0.2, max = 10.0 },
+  ["souls.splitDamping"] = { kind = "bool", default = true },
+  ["souls.followRateXZ"] = { kind = "number", default = 25.0, min = 1.0, max = 60.0 },
+  ["souls.followRateZ"] = { kind = "number", default = 9.0, min = 1.0, max = 60.0 },
+  ["souls.bossRigEnabled"] = { kind = "bool", default = true },
+  ["souls.bossRigRate"] = { kind = "number", default = 3.0, min = 0.5, max = 15.0 },
+  ["souls.lockCapEnabled"] = { kind = "bool", default = true },
+  ["souls.lockTrackRate"] = { kind = "number", default = 10.0, min = 0.5, max = 30.0 },
+  ["souls.sightlineEnabled"] = { kind = "bool", default = true },
+  ["souls.sightlineFloorDeg"] = { kind = "number", default = -55.0, min = -70.0, max = -15.0 },
 }
 
 -- Display order for UI
@@ -53,6 +66,11 @@ S.KEY_ORDER = {
   "native.shoulderX", "native.verticalZ", "native.pitchBiasRad",
   "native.bobEnabled", "native.bobAmplitude",
   "native.dialogueEnabled", "native.respectUnitXP",
+  "souls.shakeEnabled", "souls.shakeScale", "souls.shakeDecay",
+  "souls.splitDamping", "souls.followRateXZ", "souls.followRateZ",
+  "souls.bossRigEnabled", "souls.bossRigRate",
+  "souls.lockCapEnabled", "souls.lockTrackRate",
+  "souls.sightlineEnabled", "souls.sightlineFloorDeg",
 }
 
 local function isFinite(v)
@@ -257,6 +275,25 @@ function S:ApplyPreset(name)
     S:Set("native.dialogueEnabled", true, true)
     if TC.Backend and TC.Backend.SyncAllFromSettings then TC.Backend:SyncAllFromSettings() end
     return true
+  elseif name == "souls" then
+    S:Set("preset", "souls", true)
+    S:Set("motion.reducedMotion", false, true)
+    S:Set("native.shoulderX", 0.95, true)
+    S:Set("native.verticalZ", 0.40, true)
+    S:Set("native.pitchBiasRad", 0.05, true)
+    S:Set("native.moveFovDeg", 8.0, true)
+    S:Set("native.bobEnabled", true, true)
+    S:Set("native.bobAmplitude", 0.05, true)
+    S:Set("native.dialogueEnabled", true, true)
+    S:Set("souls.shakeEnabled", true, true)
+    S:Set("souls.shakeScale", 0.80, true)
+    S:Set("souls.shakeDecay", 2.5, true)
+    S:Set("souls.splitDamping", true, true)
+    S:Set("souls.bossRigEnabled", true, true)
+    S:Set("souls.lockCapEnabled", true, true)
+    S:Set("souls.sightlineEnabled", true, true)
+    if TC.Backend and TC.Backend.SyncAllFromSettings then TC.Backend:SyncAllFromSettings() end
+    return true
   elseif name == "comfort" then
     S:Set("preset", "comfort", true)
     S:Set("motion.reducedMotion", true, true)
@@ -266,10 +303,11 @@ function S:ApplyPreset(name)
     S:Set("native.moveFovDeg", 0.0, true)
     S:Set("native.bobEnabled", false, true)
     S:Set("native.dialogueEnabled", true, true)
+    S:Set("souls.shakeEnabled", false, true)
     if TC.Backend and TC.Backend.SyncAllFromSettings then TC.Backend:SyncAllFromSettings() end
     return true
   end
-  return false, "available presets: classic, actioncam, comfort"
+  return false, "available presets: classic, actioncam, souls, comfort"
 end
 
 -- Data-only export: compact key=value pairs separated by ';' for non-default values
