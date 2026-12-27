@@ -19,7 +19,7 @@
 
 namespace {
 
-constexpr const char* kVersion = "0.3.2-r5";
+constexpr const char* kVersion = "1.0.0";
 constexpr const char* kAllowedSha256_7272 = "4cbd65ebf2f3f88dc1e52f76af783639b9dc17dda7314650d0ac3440a6b71ff1";
 
 // WoW 1.12.1 / 1.18.1 (build 7272) base VAs (verified against WoW.exe bytes on disk)

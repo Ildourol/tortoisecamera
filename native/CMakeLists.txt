@@ -3,7 +3,7 @@ cmake_policy(SET CMP0091 NEW)
 
 set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
 
-project(TortoiseCamera VERSION 0.2.0 LANGUAGES C CXX)
+project(TortoiseCamera VERSION 1.0.0 LANGUAGES C CXX)
 
 if(NOT WIN32 OR NOT CMAKE_SIZEOF_VOID_P EQUAL 4)
   message(FATAL_ERROR "TortoiseCamera.dll must be built as a 32-bit Win32 (x86) target (-A Win32).")
