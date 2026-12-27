@@ -600,6 +600,9 @@ function U:EnsureFrame()
   U.frame = f
   U.built = true
   U:SelectTab(1)
+  if not (TC.Settings and TC.Settings:Get("ui.showPanelOnLogin") == true) then
+    f:Hide()
+  end
 end
 
 function U:Refresh()
