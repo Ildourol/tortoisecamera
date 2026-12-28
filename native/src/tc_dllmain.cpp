@@ -19,8 +19,9 @@
 
 namespace {
 
-constexpr const char* kVersion = "1.0.0";
+constexpr const char* kVersion = "1.0.1";
 constexpr const char* kAllowedSha256_7272 = "4cbd65ebf2f3f88dc1e52f76af783639b9dc17dda7314650d0ac3440a6b71ff1";
+constexpr const char* kAllowedSha256_7272_Tweaked = "8a381bf87893638e988eaedcdfab788f2f1e46be6e64cab45379b3d67ab5927e";
 
 // WoW 1.12.1 / 1.18.1 (build 7272) base VAs (verified against WoW.exe bytes on disk)
 constexpr uint32_t kDefaultImageBase = 0x00400000u;
@@ -795,7 +796,8 @@ extern "C" __declspec(dllexport) DWORD Load() {
         return 0;
     }
     g_log.Write("WoW.exe SHA-256: %s", sha.c_str());
-    if (_stricmp(sha.c_str(), kAllowedSha256_7272) != 0) {
+    if (_stricmp(sha.c_str(), kAllowedSha256_7272) != 0 &&
+        _stricmp(sha.c_str(), kAllowedSha256_7272_Tweaked) != 0) {
         g_log.Write("SHA-256 not in allowlist; skipping all patches/hooks safely");
         return 0;
     }
